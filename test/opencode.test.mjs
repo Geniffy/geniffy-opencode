@@ -103,29 +103,46 @@ test("signing in, the opening note, saving each turn, commands, pausing and sign
   await hooks["chat.message"]({ sessionID: "s1" },
     said("We always deploy on Tuesdays. Use key " + "sk-" + "ant-abcdefghijklmnop1234" + " and password: hunter2hunter2"));
   client.history = [
-    { info: { role: "user" }, parts: [{ type: "text", text: "We always deploy on Tuesdays." }] },
-    { info: { role: "assistant" }, parts: [{ type: "text", text: "Noted, Tuesday deploys.\n```js\nconsole.log('deploy')\n```\nDone." }] },
+    { info: { role: "user" }, parts: [{ type: "text", text: "We always deploy on Tuesdays. Use key " + "sk-" + "ant-abcdefghijklmnop1234" + " and password: hunter2hunter2" }] },
+    { info: { role: "assistant" }, parts: [
+      { type: "text", text: "Checking the deploy script." },
+      { type: "tool", tool: "bash", state: { status: "completed", input: { command: "cat deploy.sh" }, output: "deploy every Tuesday" } },
+      { type: "tool", tool: "geniffy_search", state: { status: "completed", input: { query: "deploy" }, output: "the memory itself" } },
+      { type: "tool", tool: "read", state: { status: "error", input: { path: "/nope" }, error: "no such file" } },
+      { type: "reasoning", text: "private" },
+      { type: "text", text: "Noted, Tuesday deploys.\n```js\nconsole.log('deploy')\n```\nDone." }] },
   ];
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
   assert.ok(await until(() => fake.s.remembered.length === 1), "saved in the background");
   const saved = fake.s.remembered[0];
   assert.equal(saved.title, "OpenCode: demo-app");
+  assert.equal(saved.session, "s1", "every turn of a session goes into one note for the session");
   assert.match(saved.messages[0].content, /\[secret removed\].*password: \[secret removed\]/);
-  assert.doesNotMatch(JSON.stringify(saved), /sk-ant-|hunter2/);
-  assert.equal(saved.messages[1].content, "Noted, Tuesday deploys.\n[code left out]\nDone.");
+  assert.doesNotMatch(JSON.stringify(saved), /sk-ant-|hunter2|the memory itself|private/);
+  assert.deepEqual(saved.messages.map((m) => [m.role, m.name || ""]), [["user", ""], ["assistant", ""], ["tool_call", "bash"],
+    ["tool", "bash"], ["tool_call", "read"], ["tool", "read"], ["assistant", ""]], "the turn goes whole");
+  assert.equal(saved.messages[5].content, "Failed: no such file");
+  assert.equal(saved.project, "demo-app");
+  assert.equal(saved.messages.at(-1).content, "Noted, Tuesday deploys.\n```js\nconsole.log('deploy')\n```\nDone.");
 
   // An idle session with no turn under way saves nothing; neither does a paused one.
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
   await hooks["chat.message"]({ sessionID: "s1" }, said("geniffy pause"));
   assert.match(client.toasts.at(-1), /paused/);
   await hooks["chat.message"]({ sessionID: "s1" }, said("Our staging database is in Pune."));
+  client.history.push({ info: { role: "user" }, parts: [{ type: "text", text: "Our staging database is in Pune." }] },
+                      { info: { role: "assistant" }, parts: [{ type: "text", text: "Got it, Pune." }] });
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(fake.s.remembered.length, 1);
   await hooks["chat.message"]({ sessionID: "s1" }, said("geniffy resume"));
-  await hooks["chat.message"]({ sessionID: "s1" }, said("Our staging database is in Pune."));
+  await hooks["chat.message"]({ sessionID: "s1" }, said("Our release goes out on Friday."));
+  client.history.push({ info: { role: "user" }, parts: [{ type: "text", text: "Our release goes out on Friday." }] },
+                      { info: { role: "assistant" }, parts: [{ type: "text", text: "Friday it is." }] });
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
   assert.ok(await until(() => fake.s.remembered.length === 2));
+  assert.deepEqual(fake.s.remembered[1].messages.map((m) => m.content), ["Our release goes out on Friday.", "Friday it is."],
+    "only what is new, and nothing from while it was paused");
 
   await hooks["chat.message"]({ sessionID: "s1" }, said("geniffy logout"));
   assert.match(client.toasts.at(-1), /Signed out of Geniffy/);

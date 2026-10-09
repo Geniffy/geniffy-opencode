@@ -37,15 +37,17 @@ export function removeFile(name) {
   fs.rmSync(file(name), { recursive: true, force: true });
 }
 
-// Turns that never finished (a closed window, a crash), a couple of days old, are cleared out.
+// Turns that never finished (a closed window, a crash), a couple of days old, are cleared out, and where old
+// sessions' saves stopped, after a month.
 export function sweepTurns(olderThanMs = 2 * 24 * 3600_000) {
-  const dir = file("turns");
-  try {
-    for (const f of fs.readdirSync(dir)) {
-      const p = path.join(dir, f);
-      if (Date.now() - fs.statSync(p).mtimeMs > olderThanMs) fs.rmSync(p, { force: true });
-    }
-  } catch {}
+  for (const [dir, age] of [[file("turns"), olderThanMs], [file("cursors"), 30 * 24 * 3600_000]]) {
+    try {
+      for (const f of fs.readdirSync(dir)) {
+        const p = path.join(dir, f);
+        if (Date.now() - fs.statSync(p).mtimeMs > age) fs.rmSync(p, { force: true });
+      }
+    } catch {}
+  }
 }
 
 export const state = () => readJson("state.json") || {};
@@ -241,6 +243,165 @@ export function exchange(prompts, reply) {
   const messages = [{ role: "user", content: said }];
   if (answer) messages.push({ role: "assistant", content: answer });
   return messages;
+}
+
+// ── a whole session ─────────────────────────────────────────────────────────────────────────────────────
+// A turn is saved whole: what the person and the agent said, and every tool the agent ran with what came back.
+// Geniffy learns facts only from what was said; the tool turns tell it what happened (the episodes, where the
+// project stands, the lessons). Secrets go before anything leaves this computer, and a long code block or tool
+// output is kept as its start and its end. Messages are {role: user | assistant | tool_call | tool, content,
+// name?, time?}, the shape Geniffy's remember tool takes from any app.
+const SAID = 6000, CALL = 400, RESULT = 2000, CODE = 1200;
+
+export function clip(text, n) {
+  const s = String(text || "").trim();
+  if (s.length <= n) return s;
+  const head = Math.floor((n * 2) / 3);
+  return `${s.slice(0, head).trimEnd()}\n[… ${s.length - n} characters cut …]\n${s.slice(s.length - (n - head)).trimStart()}`;
+}
+
+export function said(text) {
+  const plain = String(text || "").replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "");
+  const code = plain.replace(/```[\s\S]*?(?:```|$)/g, (block) => clip(block, CODE));
+  return clip(scrub(code).replace(/\n{3,}/g, "\n\n"), SAID);
+}
+
+export function compact(value) {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function blocksText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return content == null ? "" : compact(content);
+  return content.map((b) => (typeof b === "string" ? b : b?.type === "text" || b?.type === "output_text" || b?.type === "input_text"
+    ? b.text : b?.type === "image" ? "[image]" : "")).filter(Boolean).join("\n");
+}
+
+// Geniffy's own memory tools: what they bring back is the memory itself, so it is never saved back into it.
+const OWN = /^(?:mcp__)?(?:plugin_)?geniffy(?:_memory)?(?:__|_)/i;
+export const isOwnTool = (name) => OWN.test(String(name || ""));
+
+export const toolCall = (name, input, time) =>
+  ({ role: "tool_call", name: String(name || "tool"), content: clip(scrub(compact(input ?? "")), CALL) || "(no input)", ...(time ? { time } : {}) });
+export const toolResult = (name, output, time, failed = false) => {
+  const t = clip(scrub(blocksText(output)), RESULT) || "(no output)";
+  return { role: "tool", name: String(name || "tool"), content: failed ? `Failed: ${t}` : t, ...(time ? { time } : {}) };
+};
+
+// The app's own lines: slash commands, and the context an agent is handed before the person's words.
+const NOISE = /^\s*<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|environment_context|user_instructions|user_shell_command)>|^Caveat: The messages below|^# AGENTS\.md instructions/;
+
+// A transcript's lines as messages, in the two shapes agents write them: Claude Code's ({type: user | assistant,
+// message: {content: blocks}}) and Codex's rollout ({type: response_item, payload: an OpenAI Responses item}).
+export function sessionMessages(lines) {
+  const names = new Map();
+  const out = [];
+  lines.forEach((line, i) => {
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const time = typeof e?.timestamp === "string" ? e.timestamp : undefined;
+    const add = (m) => m && out.push({ ...m, ...(time && !m.time ? { time } : {}), line: i });
+    const text = (role, t) => {
+      if (NOISE.test(t || "")) return;
+      const s = said(t);
+      if (s) add({ role, content: s });
+    };
+    if (e?.type === "response_item" && e.payload) { // Codex
+      const p = e.payload;
+      if (p.type === "message" && (p.role === "user" || p.role === "assistant")) text(p.role, blocksText(p.content));
+      else if (p.type === "function_call" || p.type === "custom_tool_call") {
+        names.set(p.call_id, p.name);
+        if (!OWN.test(p.name || "")) add(toolCall(p.name, p.arguments ?? p.input));
+      } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
+        if (OWN.test(names.get(p.call_id) || "")) return;
+        let o = p.output;
+        if (typeof o === "string") {
+          try {
+            const j = JSON.parse(o);
+            if (j && typeof j === "object" && "output" in j) o = j.output;
+          } catch {}
+        }
+        add(toolResult(names.get(p.call_id), o));
+      } else if (p.type === "local_shell_call") add(toolCall("shell", p.action?.command ?? p.action));
+      return;
+    }
+    if (!e || e.isSidechain || e.isMeta || (e.type !== "user" && e.type !== "assistant") || !e.message) return;
+    const content = e.message.content;
+    const blocks = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
+    for (const b of blocks) {
+      if (b?.type === "text") text(e.type, b.text);
+      else if (b?.type === "tool_use") {
+        names.set(b.id, b.name);
+        if (!OWN.test(b.name || "")) add(toolCall(b.name, b.input));
+      } else if (b?.type === "tool_result" && !OWN.test(names.get(b.tool_use_id) || "")) {
+        add(toolResult(names.get(b.tool_use_id), b.content, undefined, Boolean(b.is_error)));
+      }
+    }
+  });
+  return out;
+}
+
+// The transcript lines not saved yet: from where this session's last save stopped. A line still being written
+// (no newline yet) waits for the next save.
+const cursorFile = (id) => path.join("cursors", `${String(id || "unknown").replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
+
+export function unsaved(id, transcriptPath) {
+  let text;
+  try {
+    text = fs.readFileSync(transcriptPath, "utf8");
+  } catch {
+    return null;
+  }
+  const lines = text.split("\n").slice(0, -1);
+  let from = Number(readJson(cursorFile(id))?.line) || 0;
+  if (from > lines.length) from = 0; // the transcript was written anew
+  return { from, lines: lines.slice(from), upTo: lines.length };
+}
+
+export const markSaved = (id, line) => writeJson(cursorFile(id), { line, at: new Date().toISOString() });
+
+// Calls the memory server takes in one go: at most 300 messages and 200,000 characters each.
+export function batches(messages, most = 300, chars = 200_000) {
+  const out = [];
+  let cur = [], size = 0;
+  for (const m of messages) {
+    const n = m.content.length + 50;
+    if (cur.length && (cur.length >= most || size + n > chars)) {
+      out.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(m);
+    size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+// Something worth a memory: anything the person or the agent said beyond a word or two.
+export const worthSaving = (messages) =>
+  messages.some((m) => (m.role === "user" || m.role === "assistant") && m.content.replace(/\[secret removed\]/g, "").trim().length >= 12);
+
+// A turn an app's hooks collected piece by piece (Cursor): its prompts, the tools that ran, its last answer.
+export function turnMessages(turn) {
+  const out = [];
+  for (const p of turn?.prompts || []) {
+    const s = said(p);
+    if (s) out.push({ role: "user", content: s });
+  }
+  out.push(...(turn?.events || []));
+  const answer = said(turn?.reply);
+  if (answer) out.push({ role: "assistant", content: answer });
+  return out;
 }
 
 export function projectName(cwd) {
