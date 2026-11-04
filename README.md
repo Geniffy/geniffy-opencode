@@ -31,6 +31,9 @@ copy:
 
 The plugin runs inside OpenCode, so there is nothing else to install.
 
+On a server or in CI there is no browser: set `GENIFFY_API_KEY`, with a key from **API keys** in the Geniffy app, and
+automatic memory uses it instead of a sign-in. It reaches your own memory.
+
 ## What it does
 
 | When | What happens |

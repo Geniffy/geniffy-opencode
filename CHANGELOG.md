@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- `GENIFFY_API_KEY` works instead of a sign-in, for a server or CI with no browser, and is used first.
+
 ## 0.2.0
 
 - Every turn is saved whole: what you and OpenCode said, and every tool it ran with what came back, read from the

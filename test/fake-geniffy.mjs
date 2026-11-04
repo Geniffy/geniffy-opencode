@@ -9,7 +9,7 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
   const s = {
     clients: new Map(), codes: new Map(), access: new Map(), refresh: new Map(),
     refreshCalls: 0, revoked: [], remembered: [], ended: false, deny: false, scope, accessTtl,
-    briefing: null, briefed: [],   // set briefing to answer the briefing tool, as a Geniffy with briefings does
+    key: null, briefing: null, briefed: [],   // set briefing to answer the briefing tool, as a Geniffy with briefings does
   };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, base);
@@ -84,6 +84,7 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
     }
     if (url.pathname === "/mcp" && req.method === "POST") {
       const token = (req.headers.authorization || "").replace(/^Bearer /, "");
+      if (token === s.key) s.access.set(token, { exp: Infinity, family: "key" });   // a key from the Geniffy app
       const a = s.access.get(token);
       if (!a || a.exp < Date.now() || s.ended) {
         return json(401, { error: "invalid_token" }, { "WWW-Authenticate": 'Bearer error="invalid_token"' });

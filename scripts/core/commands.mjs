@@ -52,6 +52,7 @@ export async function run(name, { here = false } = {}) {
 async function logout() {
   const creds = credentials();
   if (!creds) return "Not signed in to Geniffy on this computer.";
+  if (creds.api_key) return "GENIFFY_API_KEY is set, so there is no sign-in to end here. Unset it to stop using it.";
   try {
     const meta = await discover();
     if (meta.revocation_endpoint) {
@@ -80,10 +81,12 @@ async function status() {
   const s = state();
   const canWrite = String(creds.scope || "").includes("memory:write");
   const since = String(creds.signed_in_at || "").slice(0, 10);
+  const who = creds.api_key ? "Using GENIFFY_API_KEY" : `Signed in to Geniffy${since ? ` since ${since}` : ""}`;
   const lines = [
-    working === false ? `The sign-in no longer works: ${SIGN_IN} again.`
-      : working === null ? `Signed in to Geniffy${since ? ` since ${since}` : ""}, but Geniffy didn't answer just now.`
-      : `Signed in to Geniffy${since ? ` since ${since}` : ""}, ${canWrite ? "reading and saving" : "reading only"}.`,
+    working === false ? (creds.api_key ? "GENIFFY_API_KEY was refused. Check it, or make a new one in the Geniffy app."
+      : `The sign-in no longer works: ${SIGN_IN} again.`)
+      : working === null ? `${who}, but Geniffy didn't answer just now.`
+      : `${who}, ${canWrite ? "reading and saving" : "reading only"}.`,
     !canWrite ? "Saving: off (this sign-in allows reading only)."
       : s.paused ? "Saving: paused (geniffy resume turns it back on)." : "Saving: on, after every turn.",
   ];

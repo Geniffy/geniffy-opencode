@@ -61,7 +61,10 @@ export class NotSignedIn extends Error {
   }
 }
 
-export const credentials = () => readJson("credentials.json");
+// On a server or in CI there is no browser: a key from the Geniffy app works instead of a sign-in, and is used first.
+export const apiKey = () => (process.env.GENIFFY_API_KEY || "").trim();
+
+export const credentials = () => (apiKey() ? { api_key: true, scope: SCOPES } : readJson("credentials.json"));
 
 // Saving needs a sign-in that allowed it, and saving not paused.
 export const canSave = () => {
@@ -115,6 +118,7 @@ const FRESH_FOR_MS = 60_000;
 
 // A token that works for at least another minute, refreshed if it needs to be; null when signed out.
 export async function accessToken({ force = false } = {}) {
+  if (apiKey()) return apiKey();
   let creds = credentials();
   if (!creds) return null;
   if (!force && creds.expires_at - Date.now() > FRESH_FOR_MS) return creds.access_token;

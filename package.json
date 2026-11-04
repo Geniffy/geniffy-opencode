@@ -1,6 +1,6 @@
 {
   "name": "opencode-geniffy",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Geniffy for OpenCode: memory that remembers you and your projects, every fact with the line it came from.",
   "license": "MIT",
   "type": "module",
@@ -19,6 +19,6 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/scrub.test.mjs test/opencode.test.mjs"
+    "test": "node --test test/scrub.test.mjs test/key.test.mjs test/opencode.test.mjs"
   }
 }
