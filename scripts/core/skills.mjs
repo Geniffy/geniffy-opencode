@@ -39,14 +39,34 @@ export async function sayOutcome(ids, helped) {
   await Promise.all((ids || []).map((id) => tool("skill_outcome", { id, helped }, { timeoutMs: 3000 }).catch(() => null)));
 }
 
-// The error as it is sent. Most errors say what they are in their first lines, but a Python traceback, pytest and
-// many test runners say it in their last: a long output sends its first and last lines and leaves the middle. The
-// command follows. Secrets are removed before anything leaves this computer, as they are for every save.
-export function errorText(output, command) {
-  const lines = String(output ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
-  const said = lines.length > 15
-    ? `${lines.slice(0, 7).join("\n").slice(0, 1200)}\n...\n${lines.slice(-8).join("\n").slice(-1200)}`
-    : lines.join("\n").slice(0, 2500);
+// The error as it is sent. Most errors say what they are in their first lines, a Python traceback and many test
+// runners in their last, and pytest's collection errors in the middle ("E   ModuleNotFoundError: ..."): a long output
+// sends its first and last lines and, from between them, the lines that read as an error. The project's own folder
+// is written as "." (it is this computer's, and says nothing about the error), then the command follows. Secrets are
+// removed before anything leaves this computer, as they are for every save.
+const ERROR_LINE = /^\s*E\s{2,}\S|\b\w*(Error|Exception)\b|\bfatal\b|\bcannot\b|\bnot found\b|\bno such\b|\bFAIL(ED)?\b/i;
+
+function folderForms(dir) {
+  const d = String(dir ?? "").replace(/[\\/]+$/, "");
+  if (d.length < 4) return [];
+  const fwd = d.split("\\").join("/");
+  const forms = new Set([d, fwd, fwd.split("/").join("\\")]);
+  const drive = fwd.match(/^([A-Za-z]):\/(.*)$/);
+  if (drive) forms.add(`/${drive[1].toLowerCase()}/${drive[2]}`);
+  return [...forms].sort((a, b) => b.length - a.length);
+}
+
+export function errorText(output, command, cwd) {
+  let out = String(output ?? "");
+  for (const f of folderForms(cwd)) out = out.split(f).join(".");
+  const lines = out.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
+  let said = lines.join("\n").slice(0, 2500);
+  if (lines.length > 15) {
+    const middle = lines.slice(6, -6).filter((l) => ERROR_LINE.test(l)).slice(0, 6);
+    said = [lines.slice(0, 6).join("\n").slice(0, 1000), "...",
+            ...(middle.length ? [middle.join("\n").slice(0, 1000), "..."] : []),
+            lines.slice(-6).join("\n").slice(-1000)].join("\n");
+  }
   const cmd = String(command ?? "").trim();
   return scrub(`${said}${cmd ? `\n$ ${cmd.slice(0, 500)}` : ""}`);
 }
@@ -54,7 +74,7 @@ export function errorText(output, command) {
 // A command failed. Resolves to { text, notice } to hand the agent beside the error, or null: no sign-in, no skill
 // that fits, or a Geniffy from before skills. `call` is the tool call's id, so a tool that reports one failure
 // through two hooks hands it out once.
-export async function onFailure({ session, project, command, output, call }) {
+export async function onFailure({ session, project, command, output, call, cwd }) {
   if (!credentials() || !String(output ?? "").trim()) return null;
   const cmd = scrub(String(command ?? "").trim());
   const sig = errorSig(scrub(String(output)));
@@ -67,7 +87,7 @@ export async function onFailure({ session, project, command, output, call }) {
   }
   let found = null;
   try {
-    found = await tool("skills", { project, error: errorText(output, command), limit: 2 }, { timeoutMs: 4000 });
+    found = await tool("skills", { project, error: errorText(output, command, cwd), limit: 2 }, { timeoutMs: 4000 });
   } catch {
     return null;
   }

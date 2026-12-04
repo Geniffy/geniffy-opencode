@@ -117,7 +117,7 @@ export const GeniffyPlugin = async ({ client, directory, worktree }) => {
       const failed = (Number.isInteger(exit) && exit !== 0) || readsFailed(text);
       try {
         if (failed) {
-          const hand = await onFailure({ session: input.sessionID, project, command: cmd, output: text, call });
+          const hand = await onFailure({ session: input.sessionID, project, command: cmd, output: text, call, cwd });
           if (hand && output) {
             output.output = `${text}\n\n${hand.text}`;
             toast(hand.notice);
