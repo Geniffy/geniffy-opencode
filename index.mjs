@@ -4,11 +4,16 @@
 //     due, the lessons that apply, what happened last time);
 //   each finished turn saved to Geniffy whole in the background: what was said, every tool that ran and what came
 //     back, secrets removed and long output cut short;
-//   "geniffy login", "geniffy status" and the rest, typed in the chat and answered by the plugin.
+//   "geniffy login", "geniffy status" and the rest, typed in the chat and answered by the plugin;
+//   skills (0.4): the moment a shell command fails, the fix this project learned for that error in an earlier
+//     session, with its steps and how to check it, added to what the agent sees of the command's result; after a
+//     command passes, Geniffy told whether a fix it handed out helped; and before each session, every skill checked
+//     against the code on disk, so a skill for code that has gone is never handed out.
 // The core (scripts/core) is the same in every Geniffy plugin; this file is OpenCode's adapter.
-import { canSave, isOwnTool, said, toolCall, toolResult } from "./scripts/core/lib.mjs";
+import { canSave, isOwnTool, projectName, said, toolCall, toolResult } from "./scripts/core/lib.mjs";
 import { command, run } from "./scripts/core/commands.mjs";
 import { recall, save, saveMessages } from "./scripts/core/memory.mjs";
+import { checkSkills, onFailure, onSuccess, readsFailed } from "./scripts/core/skills.mjs";
 
 // Every export of this module is taken for a plugin, and OpenCode refuses one that is not a function: so
 // nothing else here is exported.
@@ -17,6 +22,7 @@ const MCP = { type: "remote", url: "https://api.geniffy.com/mcp", enabled: true 
 const textOf = (parts) => (parts || []).filter((p) => p?.type === "text" && !p.synthetic).map((p) => p.text || "").join("\n").trim();
 const listOf = (res) => (Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []);
 const HANDLED = "(The Geniffy plugin handled";
+const SHELL = new Set(["bash", "shell"]);
 
 // OpenCode's messages as the turn to save: what the person and the agent said, and each tool part with its input
 // and, once it finished, its output. Geniffy's own memory tools are left out: what they bring back is the memory.
@@ -45,6 +51,8 @@ export const GeniffyPlugin = async ({ client, directory, worktree }) => {
   const notes = new Map(); // sessionID -> the note it opens with, worked out once per session
   const turns = new Map(); // sessionID -> the prompts of the turn under way
   const saved = new Map(); // sessionID -> how many of its messages are saved
+  const commands = new Map(); // callID -> the shell command it runs, from before it runs to after
+  const project = projectName(cwd);
 
   const toast = (message, variant = "info") => client?.tui?.showToast?.({ body: { message, variant } })?.catch?.(() => {});
 
@@ -58,7 +66,10 @@ export const GeniffyPlugin = async ({ client, directory, worktree }) => {
     "experimental.chat.system.transform": async (input, output) => {
       const id = input?.sessionID;
       if (!id) return;
-      if (!notes.has(id)) notes.set(id, recall(cwd).then((r) => r.text, () => ""));
+      // Each skill is checked against the code on disk first (a few seconds at most), then the briefing is read.
+      if (!notes.has(id)) {
+        notes.set(id, checkSkills(project, cwd).catch(() => null).then(() => recall(cwd)).then((r) => r.text, () => ""));
+      }
       const note = await notes.get(id);
       if (note) output.system.push(note);
     },
@@ -84,6 +95,38 @@ export const GeniffyPlugin = async ({ client, directory, worktree }) => {
         const turn = turns.get(id) || { prompts: [] };
         turn.prompts.push(typed);
         turns.set(id, turn);
+      }
+    },
+
+    // Skills: the command is noted before it runs, and its result read after.
+    "tool.execute.before": async (input, output) => {
+      if (SHELL.has(String(input?.tool || "")) && input?.callID) {
+        commands.set(input.callID, String(output?.args?.command ?? ""));
+        if (commands.size > 500) commands.delete(commands.keys().next().value);
+      }
+    },
+
+    "tool.execute.after": async (input, output) => {
+      if (!SHELL.has(String(input?.tool || ""))) return;
+      const call = input?.callID;
+      const cmd = String(input?.args?.command ?? commands.get(call) ?? "");
+      commands.delete(call);
+      const text = String(output?.output ?? output?.metadata?.output ?? "");
+      const exit = output?.metadata?.exit;
+      // A command that ended above zero failed; one piped through tail ends at zero, so its output is read too.
+      const failed = (Number.isInteger(exit) && exit !== 0) || readsFailed(text);
+      try {
+        if (failed) {
+          const hand = await onFailure({ session: input.sessionID, project, command: cmd, output: text, call });
+          if (hand && output) {
+            output.output = `${text}\n\n${hand.text}`;
+            toast(hand.notice);
+          }
+        } else {
+          await onSuccess({ session: input.sessionID, command: cmd });
+        }
+      } catch {
+        // never in the way of the command's own result
       }
     },
 

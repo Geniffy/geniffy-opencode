@@ -10,6 +10,9 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
     clients: new Map(), codes: new Map(), access: new Map(), refresh: new Map(),
     refreshCalls: 0, revoked: [], remembered: [], ended: false, deny: false, scope, accessTtl,
     key: null, briefing: null, briefed: [],   // set briefing to answer the briefing tool, as a Geniffy with briefings does
+    // set skills (an array) to answer the skills tools, as a Geniffy with skills does: a skill with `only` is matched
+    // only by an error holding those words
+    skills: null, matched: [], listed: [], checked: [], outcomes: [],
   };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, base);
@@ -110,6 +113,23 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
         if (name === "briefing" && s.briefing) {
           s.briefed.push(args);
           return toolResult(s.briefing);
+        }
+        if (name === "skills" || name === "check_skill" || name === "skill_outcome") {
+          if (s.skills === null) return json(200, { jsonrpc: "2.0", id: rid, error: { code: -32602, message: "Unknown tool" } });
+          if (name === "skill_outcome") {
+            s.outcomes.push(args);
+            return toolResult({ id: args.id, status: "current", helped: args.helped ? 1 : 0, failed: args.helped ? 0 : 1 });
+          }
+          if (name === "check_skill") {
+            s.checked.push(args);
+            return toolResult({ id: args.id, status: "current", review: args.ok ? "live" : "parked", missing: args.missing || [] });
+          }
+          if (args.error) {
+            s.matched.push(args);
+            return toolResult({ skills: s.skills.filter((k) => !k.only || args.error.includes(k.only)) });
+          }
+          s.listed.push(args);
+          return toolResult({ skills: s.skills });
         }
         if (name === "remember") {
           if (!s.scope.includes("memory:write")) return json(200, { jsonrpc: "2.0", id: rid, error: { code: -32602, message: "Unknown tool" } });

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- **Skills.** A fix that worked in a session (a test passed after the change) is kept with its steps, how to check it
+  and its proof, and handed to the model the moment the same error appears: the fix is added to what the model sees of the command's result, the error's first and last lines
+  and the command are sent, secrets removed, and nothing is said when no skill fits. A failure hidden behind a pipe
+  (`npm test | tail`), which ends at exit code 0, is read from its output and counts too.
+- **Skills keep score.** After a fix is handed out, the command (or one the fix names) passing counts as helped, and
+  the same error coming back counts as not. A fix that fails three times without ever helping retires. What is kept
+  on your computer meanwhile holds no line of the error, only a hash of it, and no secret from the command.
+- **Checked against the code.** Before each session, every skill is checked against the code on disk: a file or
+  function that is gone sets it aside, found again brings it back, and still gone a day later retires it.
+- The `skills` memory tool reads without asking, like the other tools that only read.
+
 ## 0.3.0
 
 - `GENIFFY_API_KEY` works instead of a sign-in, for a server or CI with no browser, and is used first.

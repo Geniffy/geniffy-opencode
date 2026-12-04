@@ -42,6 +42,13 @@ automatic memory uses it instead of a sign-in. It reaches your own memory.
 | A session starts | Its system prompt opens with a short summary: what lasts about you, what is going on now, and what was said before about this project |
 | You send a message | It is kept until the turn ends |
 | The session goes idle | The exchange is saved to Geniffy in the background, who said what kept, so your words become facts about you and the model's do not |
+| A fix works | When a test passes after the change, Geniffy keeps it as a skill: its steps, how to check it, and the line that proved it |
+| A command fails | The skills this project learned for that error are handed to the model beside it, so a problem solved once is not solved again from zero. A failure hidden behind a pipe (`npm test | tail`) counts too |
+| The command passes after it | The skill counts as having helped; the same error coming back counts as not, and a fix that fails three times without helping retires |
+
+Before a session opens, each skill is checked against the code on disk. A skill whose file or function is gone is
+set aside and never handed out; if it comes back (you were on another branch) the skill does too, and if it is still
+gone a day later the skill retires.
 
 Geniffy learns the facts in each exchange and keeps each one with the line it came from and when it was said. A
 newer fact replaces an older one, and when nothing supports an answer, the model is told to say so.
