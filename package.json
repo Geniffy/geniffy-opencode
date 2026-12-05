@@ -1,6 +1,6 @@
 {
   "name": "opencode-geniffy",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Geniffy for OpenCode: memory that remembers you and your projects, every fact with the line it came from.",
   "license": "MIT",
   "type": "module",

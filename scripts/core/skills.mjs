@@ -59,33 +59,48 @@ const TEST = new RegExp([
 ].join("|"));
 const LOOK = /^(ls|dir|cat|head|tail|less|more|grep|rg|find|pwd|echo|which|where|type|env|printenv|stat|file|wc|tree)\b|^git (status|diff|log|show|branch|remote|rev-parse|ls-files|blame)\b/;
 
-export function commandKey(command) {
-  const s = String(command ?? "").trim();
-  let afterPipe = false;
-  for (const tok of s.split(SEPARATORS)) {
-    if (tok === "&&" || tok === "||" || tok === ";") { afterPipe = false; continue; }
-    if (tok === "|") { afterPipe = true; continue; }
-    let p = tok.trim().replace(ENV, "").replace(REDIRECT, "").trim().replace(/^[()]+|[()]+$/g, "").trim();
-    if (!p || PREFIX.test(p) || (afterPipe && FILTER.test(p))) continue;
-    p = p.toLowerCase().replace(/^python3(\.\d+)?\b/, "python").replace(/^py(\s+-3(\.\d+)?)?\s/, "python ")
-      .replace(/^\.\/manage\.py\b/, "python manage.py");
-    return p.replace(/["']/g, "").replace(/\s+/g, " ").trim();
+// Every command a line runs, in order: each one on its own line or after &&, || or ; (0.5.1: an agent's script of
+// several lines ran `python manage.py migrate` on its third line, and the warning never saw it, 5 Dec 2026).
+export function commandKeys(command) {
+  const out = [];
+  for (const line of String(command ?? "").split(/\r?\n/)) {
+    let afterPipe = false;
+    for (const tok of line.split(SEPARATORS)) {
+      if (tok === "&&" || tok === "||" || tok === ";") { afterPipe = false; continue; }
+      if (tok === "|") { afterPipe = true; continue; }
+      let p = tok.trim().replace(ENV, "").replace(REDIRECT, "").trim().replace(/^[()]+|[()]+$/g, "").trim();
+      if (!p || PREFIX.test(p) || (afterPipe && FILTER.test(p))) continue;
+      p = p.toLowerCase().replace(/^python3(\.\d+)?\b/, "python").replace(/^py(\s+-3(\.\d+)?)?\s/, "python ")
+        .replace(/^\.\/manage\.py\b/, "python manage.py").replace(/["']/g, "").replace(/\s+/g, " ").trim();
+      if (p && !out.includes(p)) out.push(p);
+    }
   }
-  return "";
+  return out;
 }
 
+export const commandKey = (command) => commandKeys(command)[0] || "";
+const checks = (k) => TEST.test(k) || LOOK.test(k);
+
+// everything the line runs is a test run or a look around
 export function isCheck(command) {
-  const k = commandKey(command);
-  return Boolean(k) && (TEST.test(k) || LOOK.test(k));
+  const keys = commandKeys(command);
+  return keys.length > 0 && keys.every(checks);
 }
 
-// the same command: the same words, or one the other with more options after it; never another subcommand
-export function sameCommand(a, b) {
-  const ta = commandKey(a).split(" ").filter(Boolean), tb = commandKey(b).split(" ").filter(Boolean);
+function sameKey(a, b) {
+  const ta = a.split(" ").filter(Boolean), tb = b.split(" ").filter(Boolean);
   if (!ta.length || !tb.length) return false;
   if (ta.join(" ") === tb.join(" ")) return true;
   const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
   return short.length >= 2 && short.every((w, i) => long[i] === w);
+}
+
+// the two lines run the same command, one that is not a check: the same words, or one the other with more options
+// after it; never another subcommand. Any of the commands each line runs may be the one
+export function sameCommand(a, b) {
+  const pick = (c) => { const keys = commandKeys(c); const fix = keys.filter((k) => !checks(k)); return fix.length ? fix : keys; };
+  const ka = pick(a), kb = pick(b);
+  return ka.some((x) => kb.some((y) => sameKey(x, y)));
 }
 
 // ── attempts that did not work, and the warning before one runs again ────────────────────────────────────────
@@ -100,8 +115,8 @@ export const ATTEMPTS_FOR_MS = 14 * 24 * 3600_000;
 
 export function keepAttempts(project, attempts) {
   const live = (attempts || []).filter((a) => Number.isInteger(a?.id) && (a.review || "live") === "live")
-    .map((a) => ({ id: a.id, commands: [...new Set((a.mentions?.commands || []).filter((c) => !isCheck(c))
-      .map((c) => scrub(commandKey(c))).filter(Boolean))] }))
+    .map((a) => ({ id: a.id, commands: [...new Set((a.mentions?.commands || []).flatMap(commandKeys)
+      .filter((k) => !checks(k)).map(scrub).filter(Boolean))] }))
     .filter((a) => a.commands.length);
   writeJson(attemptsName(project), { at: Date.now(), attempts: live });
   return live;
@@ -116,8 +131,9 @@ export function keptAttempts(project) {
 // after one file read): no sign-in, a test run or a look around, nothing tried before with this command, or warned
 // about already this session.
 export async function beforeCommand({ session, project, command }) {
-  if (!credentials() || !commandKey(command) || isCheck(command)) return null;
-  const hits = keptAttempts(project).filter((a) => (a.commands || []).some((c) => sameCommand(command, c)));
+  const running = commandKeys(command).filter((k) => !checks(k));   // a test run or a look around is never warned about
+  if (!credentials() || !running.length) return null;
+  const hits = keptAttempts(project).filter((a) => (a.commands || []).some((c) => running.some((k) => sameKey(k, c))));
   if (!hits.length) return null;
   const warned = readJson(warnedName(session))?.ids || [];
   const fresh = hits.filter((a) => !warned.includes(a.id)).slice(0, 2);

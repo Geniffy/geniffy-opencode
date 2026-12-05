@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- The shared skills code, as in the Claude Code add-on 0.5.1: every command a line runs is read, on each of its
+  lines and after `&&`, `||` or `;`.
+
 ## 0.4.1
 
 - **What did not work, beside what did.** When a command fails, Geniffy now also hands the agent what an earlier
