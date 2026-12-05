@@ -3,6 +3,9 @@
 // from zero. Afterwards the plugin says what happened: the command passing counts as helped, the same error coming
 // back counts as not, and a fix that fails three times without ever helping retires. Before a session, each skill is
 // checked against the code on disk, so a skill for code that has gone is never handed out.
+// Attempts (Geniffy 3.10): a fix an earlier session tried that did not work, with why and what worked instead. Handed
+// out beside an error with the skills, checked against the code like them, and warned about before the same command
+// runs again (the warning never stops the command).
 // The same in every Geniffy plugin; each tool's adapter calls it from its own hooks.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -37,6 +40,104 @@ export function sameWork(command, record) {
 }
 export async function sayOutcome(ids, helped) {
   await Promise.all((ids || []).map((id) => tool("skill_outcome", { id, helped }, { timeoutMs: 3000 }).catch(() => null)));
+}
+
+// ── commands, as they are compared ───────────────────────────────────────────────────────────────────────────
+// The same rules as Geniffy's (attempts.command_key): a command line holds more than its command, a cd before it, a
+// pipe through tail after it, settings and redirections. "python manage.py migrate 2>&1 | tail -30" runs
+// "python manage.py migrate", and so does "cd app && python3 manage.py migrate --noinput".
+const SEPARATORS = /(&&|\|\||;|\|)/;
+const PREFIX = /^(cd|pushd|popd|export|set|unset|source|\.|clear|time|sudo|nohup)\b/;
+const FILTER = /^(tail|head|grep|egrep|fgrep|rg|sort|uniq|wc|less|more|tee|cut|awk|sed|tr|cat|jq|true|false)\b/;
+const ENV = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/;
+const REDIRECT = /\s*(?:\d?>>?|&>)\s*(?:&\d|\S+)|\s+<\s*\S+/g;
+// how a fix is checked (a test run) or a look around: never the fix itself, so never warned about
+const TEST = new RegExp([
+  String.raw`^(python -m )?(pytest|py\.test|tox|nox|unittest)\b`, String.raw`^(npm|pnpm|yarn|bun) (run )?test\b`,
+  String.raw`^(npx |pnpm exec |yarn )?(jest|vitest|mocha|ava|playwright test|cypress run)\b`, String.raw`^node --test\b`,
+  String.raw`^(go|cargo|deno|dotnet|mix|swift) test\b`, String.raw`^(mvn|gradle|\./gradlew|make|rake|ctest|phpunit|rspec)\b.*\btest`,
+].join("|"));
+const LOOK = /^(ls|dir|cat|head|tail|less|more|grep|rg|find|pwd|echo|which|where|type|env|printenv|stat|file|wc|tree)\b|^git (status|diff|log|show|branch|remote|rev-parse|ls-files|blame)\b/;
+
+export function commandKey(command) {
+  const s = String(command ?? "").trim();
+  let afterPipe = false;
+  for (const tok of s.split(SEPARATORS)) {
+    if (tok === "&&" || tok === "||" || tok === ";") { afterPipe = false; continue; }
+    if (tok === "|") { afterPipe = true; continue; }
+    let p = tok.trim().replace(ENV, "").replace(REDIRECT, "").trim().replace(/^[()]+|[()]+$/g, "").trim();
+    if (!p || PREFIX.test(p) || (afterPipe && FILTER.test(p))) continue;
+    p = p.toLowerCase().replace(/^python3(\.\d+)?\b/, "python").replace(/^py(\s+-3(\.\d+)?)?\s/, "python ")
+      .replace(/^\.\/manage\.py\b/, "python manage.py");
+    return p.replace(/["']/g, "").replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
+export function isCheck(command) {
+  const k = commandKey(command);
+  return Boolean(k) && (TEST.test(k) || LOOK.test(k));
+}
+
+// the same command: the same words, or one the other with more options after it; never another subcommand
+export function sameCommand(a, b) {
+  const ta = commandKey(a).split(" ").filter(Boolean), tb = commandKey(b).split(" ").filter(Boolean);
+  if (!ta.length || !tb.length) return false;
+  if (ta.join(" ") === tb.join(" ")) return true;
+  const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  return short.length >= 2 && short.every((w, i) => long[i] === w);
+}
+
+// ── attempts that did not work, and the warning before one runs again ────────────────────────────────────────
+// At session start the project's attempts are checked against the code and the live ones kept here, as their ids and
+// the commands they ran (secrets removed), never what they say: a command about to run is compared with them on this
+// computer, with no call to Geniffy, and only a match asks Geniffy for the attempt's words. Each one is warned about
+// once a session, and nothing is ever stopped.
+const safe = (s) => String(s || "none").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80);
+const attemptsName = (project) => path.join("attempts", `${safe(project)}.json`);
+const warnedName = (session) => path.join("warned", `${safe(session)}.json`);
+export const ATTEMPTS_FOR_MS = 14 * 24 * 3600_000;
+
+export function keepAttempts(project, attempts) {
+  const live = (attempts || []).filter((a) => Number.isInteger(a?.id) && (a.review || "live") === "live")
+    .map((a) => ({ id: a.id, commands: [...new Set((a.mentions?.commands || []).filter((c) => !isCheck(c))
+      .map((c) => scrub(commandKey(c))).filter(Boolean))] }))
+    .filter((a) => a.commands.length);
+  writeJson(attemptsName(project), { at: Date.now(), attempts: live });
+  return live;
+}
+
+export function keptAttempts(project) {
+  const r = readJson(attemptsName(project));
+  return r && Date.now() - (r.at || 0) < ATTEMPTS_FOR_MS && Array.isArray(r.attempts) ? r.attempts : [];
+}
+
+// A command is about to run. Resolves to { text, notice } to tell the agent before it does, or null (nearly always,
+// after one file read): no sign-in, a test run or a look around, nothing tried before with this command, or warned
+// about already this session.
+export async function beforeCommand({ session, project, command }) {
+  if (!credentials() || !commandKey(command) || isCheck(command)) return null;
+  const hits = keptAttempts(project).filter((a) => (a.commands || []).some((c) => sameCommand(command, c)));
+  if (!hits.length) return null;
+  const warned = readJson(warnedName(session))?.ids || [];
+  const fresh = hits.filter((a) => !warned.includes(a.id)).slice(0, 2);
+  if (!fresh.length) return null;
+  let listed;
+  try {
+    listed = await tool("skills", { project, limit: 50 }, { timeoutMs: 3000 });
+  } catch {
+    return null;
+  }
+  const lines = (Array.isArray(listed?.attempts) ? listed.attempts : [])
+    .filter((a) => fresh.some((f) => f.id === a?.id) && typeof a.line === "string" && a.line.trim()).map((a) => a.line.trim());
+  writeJson(warnedName(session), { ids: [...warned, ...fresh.map((a) => a.id)], at: Date.now() });
+  if (!lines.length) return null;
+  return {
+    text: "Geniffy: in an earlier session on this project, this command was tried and did not fix what it was run for:\n" +
+      lines.join("\n") + "\nIf it is for the same problem, do what worked instead. If this time is different, go ahead " +
+      "and say why.",
+    notice: `Geniffy: this was tried before on ${project} and did not work.`,
+  };
 }
 
 // The error as it is sent. Most errors say what they are in their first lines, a Python traceback and many test
@@ -92,17 +193,28 @@ export async function onFailure({ session, project, command, output, call, cwd }
     return null;
   }
   const skills = (Array.isArray(found?.skills) ? found.skills : []).filter((s) => s && typeof s.card === "string" && s.card.trim());
-  if (!skills.length) return null;
-  setHanded(session, {
-    ids: skills.map((s) => s.id).filter(Number.isInteger), command: norm(cmd), sig, ...(call ? { call } : {}),
-    commands: [...new Set(skills.flatMap((s) => (s.mentions?.commands || []).map(norm)).filter(Boolean))],
-  });
+  // Geniffy 3.10: what was tried for an error like this one and did not work, beside what did
+  const tried = (Array.isArray(found?.attempts) ? found.attempts : []).filter((a) => a && typeof a.line === "string" && a.line.trim());
+  if (!skills.length && !tried.length) return null;
+  const parts = [];
   const what = skills.length === 1 ? "a proven fix" : `${skills.length} proven fixes`;
-  return {
-    text: `Geniffy: this project has ${what} for an error like this one, learned in an earlier session where it worked. ` +
+  if (skills.length) {
+    setHanded(session, {
+      ids: skills.map((s) => s.id).filter(Number.isInteger), command: norm(cmd), sig, ...(call ? { call } : {}),
+      commands: [...new Set(skills.flatMap((s) => (s.mentions?.commands || []).map(norm)).filter(Boolean))],
+    });
+    parts.push(`Geniffy: this project has ${what} for an error like this one, learned in an earlier session where it worked. ` +
       "Check that it fits this error before following it, and say so when it does not.\n\n" +
-      skills.map((s) => s.card.trim()).join("\n\n"),
-    notice: `Geniffy found ${what} for this error.`,
+      skills.map((s) => s.card.trim()).join("\n\n"));
+  }
+  if (tried.length) {
+    parts.push(`${skills.length ? "" : "Geniffy: "}Tried before on this project for an error like this one, and it did not work:\n` +
+      tried.map((a) => a.line.trim()).join("\n"));
+  }
+  return {
+    text: parts.join("\n\n"),
+    notice: skills.length ? `Geniffy found ${what} for this error${tried.length ? ", and what did not work" : ""}.`
+      : "Geniffy: a fix for an error like this was tried before here and did not work.",
   };
 }
 
@@ -201,24 +313,27 @@ export function missingOnDisk(mentions, root, cwd = root) {
   return out;
 }
 
-// Checks this project's skills within a time budget, the ones with something missing or parked first: a file or name
-// it uses that is gone sets it aside (parked, never handed out), found again brings it back, and still gone a day
-// later retires it. A skill that is live with everything there needs no call. A folder that is not a git repository
-// is not checked.
+// Checks this project's skills, and its attempts that did not work (Geniffy 3.10), within a time budget, the ones with
+// something missing or parked first: a file or name one uses that is gone sets it aside (parked, never handed out),
+// found again brings it back, and still gone a day later retires it. One that is live with everything there needs no
+// call. A folder that is not a git repository is not checked, and nothing is asked. The attempts left live are kept
+// for the warning before a command runs again (keepAttempts).
 export async function checkSkills(project, cwd, { most = 30, calls = 5, budgetMs = 4500 } = {}) {
   const until = Date.now() + budgetMs;
   const root = repoRoot(cwd);
-  if (!root || !credentials()) return { checked: 0, parked: 0 };
+  if (!root || !credentials()) return { checked: 0, parked: 0, attempts: 0 };
   let listed;
   try {
     listed = await tool("skills", { project, limit: most }, { timeoutMs: 3000 });
   } catch {
-    return { checked: 0, parked: 0 };
+    return { checked: 0, parked: 0, attempts: 0 };
   }
-  const due = [];
-  for (const s of (Array.isArray(listed?.skills) ? listed.skills : []).slice(0, most)) {
+  const attempts = Array.isArray(listed?.attempts) ? listed.attempts.slice(0, most) : [];
+  const due = [], gone = new Set();
+  for (const s of [...(Array.isArray(listed?.skills) ? listed.skills : []).slice(0, most), ...attempts]) {
     if (typeof s?.id !== "number" || Date.now() > until) continue;
     const missing = missingOnDisk(s.mentions, root, cwd);
+    if (missing.length) gone.add(s.id);
     if (missing.length || s.review === "parked") due.push({ id: s.id, ok: !missing.length, missing });
   }
   let checked = 0, parked = 0;
@@ -228,9 +343,11 @@ export async function checkSkills(project, cwd, { most = 30, calls = 5, budgetMs
       const out = await tool("check_skill", d, { timeoutMs: Math.max(500, Math.min(2500, until - Date.now())) });
       checked += 1;
       if (out?.review === "parked" || out?.status === "ended") parked += 1;
+      else if (out?.review === "live") attempts.forEach((a) => { if (a?.id === d.id) a.review = "live"; });
     } catch {
       // a Geniffy from before skills, or a sign-in that only reads: nothing is set aside
     }
   }
-  return { checked, parked };
+  const kept = keepAttempts(project, attempts.filter((a) => !gone.has(a?.id)));
+  return { checked, parked, attempts: kept.length };
 }

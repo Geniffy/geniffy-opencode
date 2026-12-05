@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- **What did not work, beside what did.** When a command fails, Geniffy now also hands the agent what an earlier
+  session tried for an error like it that did not work, with why and what worked instead (Geniffy 3.10). Attempts are
+  checked against the code like skills: one whose file is gone is set aside.
+
 ## 0.4.0
 
 - **Skills.** A fix that worked in a session (a test passed after the change) is kept with its steps, how to check it
