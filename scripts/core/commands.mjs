@@ -1,9 +1,10 @@
 // "geniffy login", "geniffy status" and the rest, typed in the chat. A hook catches them before the model sees
 // them, so they work the same in every app, with or without slash commands of its own.
+// The same file in the Cursor, Codex and OpenCode add-ons.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { call, credentials, discover, fetchWithin, removeFile, setState, state } from "./lib.mjs";
+import { call, credentials, discover, dropLogs, fetchWithin, removeFile, setState, state } from "./lib.mjs";
 import { signIn } from "./signin.mjs";
 import { SIGN_IN, TOOL_NAME } from "./tool.mjs";
 
@@ -19,15 +20,16 @@ export function command(prompt) {
 const LOGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "login.mjs");
 
 // `here`: run the sign-in in this process, for an app that keeps its plugins running (OpenCode, whose own
-// binary is not Node). Otherwise it gets a process of its own, as a hook's process ends with the hook.
-export async function run(name, { here = false } = {}) {
+// binary is not Node), and tell `signedIn` how it ended. Otherwise it gets a process of its own, as a hook's process
+// ends with the hook.
+export async function run(name, { here = false, signedIn = () => {} } = {}) {
   if (name === "login") {
     // The sign-in waits for the browser for up to five minutes, longer than an app waits for a hook, so it
     // runs on its own and the chat goes on.
     if (here) {
-      signIn().catch(() => {});
+      signIn().then(signedIn).catch(() => {});
     } else {
-      const child = spawn(process.execPath, [LOGIN], { detached: true, stdio: "ignore", env: process.env });
+      const child = spawn(process.execPath, [LOGIN], { detached: true, stdio: "ignore", env: process.env, windowsHide: true });
       child.on("error", () => {});
       child.unref();
     }
@@ -65,6 +67,7 @@ async function logout() {
   } catch {}
   removeFile("credentials.json");
   removeFile("turns");
+  dropLogs();
   return "Signed out of Geniffy on this computer, and nothing more is saved from here. Your memory itself is " +
     "unchanged: to see or erase it, open https://geniffy.com/app.";
 }

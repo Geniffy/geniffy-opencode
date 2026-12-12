@@ -7,11 +7,11 @@
 // out beside an error with the skills, checked against the code like them, and warned about before the same command
 // runs again (the warning never stops the command).
 // The same in every Geniffy plugin; each tool's adapter calls it from its own hooks.
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { credentials, readJson, removeFile, scrub, tool, writeJson } from "./lib.mjs";
+import { asking, credentials, readJson, removeFile, scrub, tool, writeJson } from "./lib.mjs";
+import { askGit, printed } from "./record.mjs";
 
 // ── what was handed out, and what happened next ──────────────────────────────────────────────────────────────
 // Kept on this computer for 45 minutes: the skills' ids, the command (secrets removed) and a hash of the error,
@@ -45,10 +45,11 @@ export async function sayOutcome(ids, helped) {
 // ── commands, as they are compared ───────────────────────────────────────────────────────────────────────────
 // The same rules as Geniffy's (attempts.command_key): a command line holds more than its command, a cd before it, a
 // pipe through tail after it, settings and redirections. "python manage.py migrate 2>&1 | tail -30" runs
-// "python manage.py migrate", and so does "cd app && python3 manage.py migrate --noinput".
+// "python manage.py migrate", and so do "cd app && python3 manage.py migrate --noinput" and, in PowerShell,
+// "& .\.venv\Scripts\python.exe manage.py migrate | Select-Object -Last 30".
 const SEPARATORS = /(&&|\|\||;|\|)/;
-const PREFIX = /^(cd|pushd|popd|export|set|unset|source|\.|clear|time|sudo|nohup)\b/;
-const FILTER = /^(tail|head|grep|egrep|fgrep|rg|sort|uniq|wc|less|more|tee|cut|awk|sed|tr|cat|jq|true|false)\b/;
+const PREFIX = /^(?:(?:cd|pushd|popd|export|set|unset|source|clear|time|sudo|nohup|set-location|push-location|pop-location)\b|\.\s|\$env:\w+\s*=)/i;
+const FILTER = /^(?:(?:tail|head|grep|egrep|fgrep|rg|sort|uniq|wc|less|more|tee|cut|awk|sed|tr|cat|jq|true|false|(?:select|where|sort|tee|measure|foreach)-object|select-string|out-(?:null|string|host|file)|format-(?:table|list))\b|[%?]\s)/i;
 const ENV = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/;
 const REDIRECT = /\s*(?:\d?>>?|&>)\s*(?:&\d|\S+)|\s+<\s*\S+/g;
 // how a fix is checked (a test run) or a look around: never the fix itself, so never warned about
@@ -57,7 +58,7 @@ const TEST = new RegExp([
   String.raw`^(npx |pnpm exec |yarn )?(jest|vitest|mocha|ava|playwright test|cypress run)\b`, String.raw`^node --test\b`,
   String.raw`^(go|cargo|deno|dotnet|mix|swift) test\b`, String.raw`^(mvn|gradle|\./gradlew|make|rake|ctest|phpunit|rspec)\b.*\btest`,
 ].join("|"));
-const LOOK = /^(ls|dir|cat|head|tail|less|more|grep|rg|find|pwd|echo|which|where|type|env|printenv|stat|file|wc|tree)\b|^git (status|diff|log|show|branch|remote|rev-parse|ls-files|blame)\b/;
+const LOOK = /^(ls|dir|cat|head|tail|less|more|grep|rg|find|pwd|echo|which|where|type|env|printenv|stat|file|wc|tree|get-(?:childitem|content|location|command|item|process|date)|test-path|resolve-path|select-string|write-(?:output|host))\b|^git (status|diff|log|show|branch|remote|rev-parse|ls-files|blame)\b/;
 
 // Every command a line runs, in order: each one on its own line or after &&, || or ; (0.5.1: an agent's script of
 // several lines ran `python manage.py migrate` on its third line, and the warning never saw it, 5 Dec 2026).
@@ -70,8 +71,9 @@ export function commandKeys(command) {
       if (tok === "|") { afterPipe = true; continue; }
       let p = tok.trim().replace(ENV, "").replace(REDIRECT, "").trim().replace(/^[()]+|[()]+$/g, "").trim();
       if (!p || PREFIX.test(p) || (afterPipe && FILTER.test(p))) continue;
-      p = p.toLowerCase().replace(/^python3(\.\d+)?\b/, "python").replace(/^py(\s+-3(\.\d+)?)?\s/, "python ")
-        .replace(/^\.\/manage\.py\b/, "python manage.py").replace(/["']/g, "").replace(/\s+/g, " ").trim();
+      p = p.toLowerCase().replace(/^(?:\$\w+\s*=\s*)?&\s+/, "").replace(/^["']?(?:[^\s"']*[\\/])?python(?:3(?:\.\d+)?)?(?:\.exe)?["']?(?=\s|$)/, "python")
+        .replace(/^py(\s+-3(\.\d+)?)?\s/, "python ").replace(/^(?:\.[\\/])?node_modules[\\/]\.bin[\\/]/, "")
+        .replace(/^\.[\\/]manage\.py\b/, "python manage.py").replace(/["']/g, "").replace(/\s+/g, " ").trim();
       if (p && !out.includes(p)) out.push(p);
     }
   }
@@ -140,7 +142,7 @@ export async function beforeCommand({ session, project, command }) {
   if (!fresh.length) return null;
   let listed;
   try {
-    listed = await tool("skills", { project, limit: 50 }, { timeoutMs: 3000 });
+    listed = await tool("skills", { project, limit: 50, ...asking(session) }, { timeoutMs: 3000 });
   } catch {
     return null;
   }
@@ -192,9 +194,10 @@ export function errorText(output, command, cwd) {
 // that fits, or a Geniffy from before skills. `call` is the tool call's id, so a tool that reports one failure
 // through two hooks hands it out once.
 export async function onFailure({ session, project, command, output, call, cwd }) {
-  if (!credentials() || !String(output ?? "").trim()) return null;
+  const said = printed(output);
+  if (!credentials() || !said.trim()) return null;
   const cmd = scrub(String(command ?? "").trim());
-  const sig = errorSig(scrub(String(output)));
+  const sig = errorSig(scrub(said));
   const before = handed(session);
   if (call && before?.call === call) return null;
   // the same error back for the same work, after skills were handed out for it: they did not help this time
@@ -204,7 +207,7 @@ export async function onFailure({ session, project, command, output, call, cwd }
   }
   let found = null;
   try {
-    found = await tool("skills", { project, error: errorText(output, command, cwd), limit: 2 }, { timeoutMs: 4000 });
+    found = await tool("skills", { project, error: errorText(said, command, cwd), limit: 2, ...asking(session) }, { timeoutMs: 4000 });
   } catch {
     return null;
   }
@@ -253,21 +256,14 @@ const FAILED = new RegExp([
   String.raw`(^|\n)\s*npm (err!|error)`,
   String.raw`(^|\n)\s*\w*(Error|Exception)(\s*\[\w+\])?:`,
   String.raw`(^|\n)\s*E\s{2,}\S`,
-  String.raw`\b(command not found|no such file or directory|is not recognized as an internal or external command)\b`,
+  String.raw`\b(command not found|no such file or directory|is not recognized as (an internal or external command|(the|a) name of a cmdlet)|FullyQualifiedErrorId)\b`,
   String.raw`\b([1-9]\d* (failed|errors?)|tests? failed|exit(ed with)? (code|status) [1-9]\d*)\b`,
 ].join("|"), "i");
-export const readsFailed = (text) => FAILED.test(String(text ?? ""));
+export const readsFailed = (text) => FAILED.test(printed(text));
 
 // ── checked against the code on disk ─────────────────────────────────────────────────────────────────────────
-const git = (args, cwd, timeout = 3000) =>
-  execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"], timeout, maxBuffer: 64 * 1024 * 1024 }).toString();
-
-export function repoRoot(cwd) {
-  try {
-    return git(["rev-parse", "--show-toplevel"], cwd || process.cwd(), 2000).trim() || null;
-  } catch {
-    return null;
-  }
+export async function repoRoot(cwd) {
+  return ((await askGit(cwd || process.cwd(), ["rev-parse", "--show-toplevel"], 2000)).said || "").trim() || null;
 }
 
 // a file as a session wrote it, relative to where it ran: "src/dates.ts", "./app.yml", "src/dates.ts:42". Not one in
@@ -289,42 +285,26 @@ function symbolOf(s) {
 }
 
 // a file git is told to ignore (a build's output, a dependency) may come and go without the code changing
-function ignored(f, root) {
-  try {
-    git(["check-ignore", "-q", "--", f], root, 2000);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const ignored = async (f, root) => (await askGit(root, ["check-ignore", "-q", "--", f], 2000)).said !== null;
 
-export function missingOnDisk(mentions, root, cwd = root) {
+export async function missingOnDisk(mentions, root, cwd = root) {
   const out = [];
   let tracked = null;
-  const isTracked = (f) => {
-    if (tracked === null) {
-      try {
-        tracked = git(["ls-files"], root, 5000).split("\n").filter(Boolean);
-      } catch {
-        tracked = [];
-      }
-    }
+  const isTracked = async (f) => {
+    tracked ??= ((await askGit(root, ["ls-files"], 5000)).said || "").split("\n").filter(Boolean);
     return tracked.some((p) => p === f || p.endsWith(`/${f}`));
   };
   for (const raw of mentions?.files || []) {
     const f = relativeFile(raw);
     if (!f) continue;
     const here = [root, cwd].some((base) => base && fs.existsSync(path.join(base, f)));
-    if (!here && !isTracked(f) && !ignored(f, root)) out.push(raw);
+    if (!here && !(await isTracked(f)) && !(await ignored(f, root))) out.push(raw);
   }
   for (const raw of mentions?.symbols || []) {
     const sym = symbolOf(raw);
     if (!sym) continue;
-    try {
-      git(["grep", "-q", "-F", "--", sym], root);
-    } catch (e) {
-      if (e?.status === 1) out.push(raw);   // 1 is "not found"; anything else (a timeout, no git) says nothing
-    }
+    // 1 is "not found"; anything else (a timeout, no git) says nothing
+    if ((await askGit(root, ["grep", "-q", "-F", "--", sym], 3000)).code === 1) out.push(raw);
   }
   return out;
 }
@@ -334,13 +314,13 @@ export function missingOnDisk(mentions, root, cwd = root) {
 // found again brings it back, and still gone a day later retires it. One that is live with everything there needs no
 // call. A folder that is not a git repository is not checked, and nothing is asked. The attempts left live are kept
 // for the warning before a command runs again (keepAttempts).
-export async function checkSkills(project, cwd, { most = 30, calls = 5, budgetMs = 4500 } = {}) {
+export async function checkSkills(project, cwd, { most = 30, calls = 5, budgetMs = 4500, session } = {}) {
   const until = Date.now() + budgetMs;
-  const root = repoRoot(cwd);
+  const root = await repoRoot(cwd);
   if (!root || !credentials()) return { checked: 0, parked: 0, attempts: 0 };
   let listed;
   try {
-    listed = await tool("skills", { project, limit: most }, { timeoutMs: 3000 });
+    listed = await tool("skills", { project, limit: most, ...asking(session) }, { timeoutMs: 3000 });
   } catch {
     return { checked: 0, parked: 0, attempts: 0 };
   }
@@ -348,7 +328,7 @@ export async function checkSkills(project, cwd, { most = 30, calls = 5, budgetMs
   const due = [], gone = new Set();
   for (const s of [...(Array.isArray(listed?.skills) ? listed.skills : []).slice(0, most), ...attempts]) {
     if (typeof s?.id !== "number" || Date.now() > until) continue;
-    const missing = missingOnDisk(s.mentions, root, cwd);
+    const missing = await missingOnDisk(s.mentions, root, cwd);
     if (missing.length) gone.add(s.id);
     if (missing.length || s.review === "parked") due.push({ id: s.id, ok: !missing.length, missing });
   }
@@ -365,5 +345,6 @@ export async function checkSkills(project, cwd, { most = 30, calls = 5, budgetMs
     }
   }
   const kept = keepAttempts(project, attempts.filter((a) => !gone.has(a?.id)));
-  return { checked, parked, attempts: kept.length };
+  // the list as it was read, with what is gone from disk said, for a tool that keeps more of it (Claude Code 0.6)
+  return { checked, parked, attempts: kept.length, listed, gone: [...gone] };
 }

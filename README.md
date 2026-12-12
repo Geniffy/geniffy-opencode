@@ -23,6 +23,8 @@ Add the plugin to `opencode.json`, in your project or in `~/.config/opencode/` f
 }
 ```
 
+On OpenCode 2 the list is called `plugins`: `"plugins": ["opencode-geniffy"]`. The same package works on both.
+
 OpenCode installs it the next time it starts. Then two sign-ins, each one click in the browser, with no key to
 copy:
 
@@ -39,8 +41,9 @@ automatic memory uses it instead of a sign-in. It reaches your own memory.
 | When | What happens |
 | --- | --- |
 | OpenCode starts | The Geniffy memory tools join your config (unless you already have a server named `geniffy`) |
-| A session starts | Its system prompt opens with a short summary: what lasts about you, what is going on now, and what was said before about this project |
-| You send a message | It is kept until the turn ends |
+| A session starts | Its system prompt opens with Geniffy's briefing for this project: where things stand, what is due, the rules and skills that apply, what happened last time, then the memories |
+| You send a message | What your memory holds that clearly bears on what you asked goes with it, unseen on the screen: the memories, rules, skills and lessons, and what was tried before and didn't work. Each thing once a session, and nothing at all when nothing clearly bears on it |
+| The agent reads a file the project learned about | When a fix that didn't work changed that file, or one of the project's rules names it, the agent is told before it changes the file, once a session |
 | The session goes idle | The exchange is saved to Geniffy in the background, who said what kept, so your words become facts about you and the model's do not |
 | A fix works | When a test passes after the change, Geniffy keeps it as a skill: its steps, how to check it, and the line that proved it |
 | A command fails | The skills this project learned for that error are handed to the model beside it, so a problem solved once is not solved again from zero. A failure hidden behind a pipe (`npm test | tail`) counts too |

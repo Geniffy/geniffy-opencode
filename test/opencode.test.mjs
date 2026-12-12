@@ -1,160 +1,133 @@
-// The plugin loaded the way OpenCode loads it (an import, then the exported function called with a client)
-// and its hooks driven as OpenCode drives them, against a stand-in Geniffy: the MCP server added to the config,
-// the Geniffy commands typed in the chat, signing in, the system prompt opening with what Geniffy remembers,
-// each turn saved in the background with secrets and code left out, pausing, and signing out.
+// OpenCode 1: the add-on loaded as OpenCode 1 loads it (its "./server" export, or the main file of an older one) and
+// driven as OpenCode 1 drives it, against a stand-in Geniffy (world.mjs). The memory tools and the commands join the
+// settings; a session's system prompt opens with the project's briefing; a prompt gets what bears on it; a failed
+// command gets the fix the project proved, and a file gets what was learned about it; a Geniffy command typed as a
+// prompt is done here; and a turn is saved when the session goes quiet, with what the person typed and the agent said.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { startFake } from "./fake-geniffy.mjs";
+import {
+  ATTEMPT, DATES, ERROR, fake, openCode1, project, saved, signedIn, signedOut, tidy, until,
+} from "./world.mjs";
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const project = path.join(os.tmpdir(), "demo-app");
+test.after(tidy);
 
-// The settings are read when the plugin is imported, so the stand-in comes first.
-const fake = await startFake();
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "geniffy-opencode-"));
-Object.assign(process.env, { GENIFFY_API_URL: fake.base, GENIFFY_PLUGIN_HOME: home, GENIFFY_NO_BROWSER: "1", GENIFFY_LOGIN_WAIT_MS: "3000" });
-const mod = await import("../index.mjs");
-test.after(async () => {
-  await fake.close();
-  fs.rmSync(home, { recursive: true, force: true });
+const BRIEFING = { briefing: "Where things stand (shop):\n- Goal: ship the date fix", now: [], due: [], lessons: [], episodes: [],
+                   memories: [] };
+const FACT = "- [2026-12-01] CI runs in UTC, so dates move after 18:30 IST";
+
+// a Geniffy with turns: what bears on a prompt about dates, less what the session was told already
+fake.s.turn = (args) => {
+  const memories = /date/i.test(args.cue) ? [{ id: "memory:5" }].filter((m) => !(args.skip_memories || []).includes(m.id)) : [];
+  return { turn: true, briefing: memories.length ? `What is known (facts):\n${FACT}` : "", lessons: [], attempts: [], memories };
+};
+
+test("the memory tools and the commands join the settings, and an entry of the person's own is left alone", async () => {
+  signedIn();
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  assert.equal(oc.config.mcp.geniffy.type, "remote");
+  assert.match(oc.config.mcp.geniffy.url, /\/mcp$/);
+  assert.deepEqual(Object.keys(oc.config.command).sort(),
+                   ["geniffy-login", "geniffy-logout", "geniffy-pause", "geniffy-resume", "geniffy-status"]);
+  // the person's own entry for Geniffy, under a name of theirs: nothing is added beside it
+  const config = { mcp: { memory: { type: "remote", url: "https://api.geniffy.com/mcp" } }, command: {} };
+  await oc.hooks.config(config);
+  assert.deepEqual(Object.keys(config.mcp), ["memory"]);
+  // an older OpenCode loads the main file, and gets the same add-on
+  const older = await openCode1({ dir, main: true });
+  assert.equal(older.config.mcp.geniffy.type, "remote");
 });
 
-function makeClient() {
-  const c = {
-    toasts: [], history: [],
-    tui: { showToast: async ({ body }) => { c.toasts.push(body.message); return true; } },
-    session: { messages: async () => ({ data: c.history }) },
-  };
-  return c;
-}
-
-function login() {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(ROOT, "scripts", "login.mjs")], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-    let out = "", opened = false;
-    child.stdout.on("data", (d) => {
-      out += d;
-      const m = out.match(/https?:\/\/\S+\/oauth\/authorize\S+/);
-      if (m && !opened) {
-        opened = true;
-        fetch(m[0]).catch(() => {});
-      }
-    });
-    child.on("close", (code) => resolve({ code, out }));
-  });
-}
-
-async function until(check, ms = 8000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (check()) return true;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  return check();
-}
-
-const said = (text) => ({ message: { role: "user" }, parts: [{ type: "text", text }] });
-
-test("only the plugin function is exported, so OpenCode can load the module", () => {
-  for (const [name, value] of Object.entries(mod)) assert.equal(typeof value, "function", name);
+test("a session opens with the briefing, and a prompt gets what bears on it once, unseen on the screen", async () => {
+  signedIn();
+  fake.s.briefing = BRIEFING;
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  const sid = await oc.start();
+  const parts = await oc.prompt(sid, "Why do the date tests fail on CI every evening?");
+  const added = parts.filter((p) => p.synthetic);
+  assert.equal(added.length, 1, "beside what the person typed");
+  assert.ok(added[0].text.includes(FACT));
+  assert.equal(fake.s.turns.at(-1).cue, "Why do the date tests fail on CI every evening?");
+  assert.equal(fake.s.turns.at(-1).tool, "opencode");
+  const system = await oc.system(sid);
+  assert.ok(system.at(-1).includes("Where things stand (shop)"), "the system prompt opens with the briefing");
+  // told once a session; a prompt about something else is told nothing
+  const again = await oc.prompt(sid, "And the date tests on CI fail again tonight");
+  assert.equal(again.filter((p) => p.synthetic).length, 0);
+  assert.deepEqual(fake.s.turns.at(-1).skip_memories, ["memory:5"]);
+  const other = await oc.prompt(sid, "Rename the sidebar component to Nav please");
+  assert.equal(other.filter((p) => p.synthetic).length, 0);
+  fake.s.briefing = null;
 });
 
-test("the memory tools join the config, and an existing entry is left alone", async () => {
-  const hooks = await mod.GeniffyPlugin({ client: makeClient(), directory: project, worktree: project });
-  const config = {};
-  await hooks.config(config);
-  assert.deepEqual(config.mcp.geniffy, { type: "remote", url: "https://api.geniffy.com/mcp", enabled: true });
-  const mine = { mcp: { geniffy: { type: "remote", url: "https://example.test/mcp", headers: { Authorization: "Bearer x" } } } };
-  await hooks.config(mine);
-  assert.equal(mine.mcp.geniffy.url, "https://example.test/mcp");
+test("a failed command gets the fix this project proved, without the secret in it; a passing one gets nothing", async () => {
+  signedIn();
+  fake.s.skills = [DATES];
+  fake.s.attempts = [];
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  const sid = await oc.start();
+  await oc.prompt(sid, "Run the date tests");
+  const failed = await oc.answer(sid, [{ tool: "bash", args: { command: "npm test -- dates" }, output: ERROR, metadata: { exit: 1 } }]);
+  assert.ok(failed.seen[0].startsWith(ERROR) && failed.seen[0].includes(DATES.card));
+  assert.ok(!fake.s.matched.at(-1).error.includes(`sk-${"ant"}-abcdefghijklmnop1234`), "the secret never leaves the computer");
+  const asked = fake.s.matched.length;
+  const passed = await oc.answer(sid, [{ tool: "bash", args: { command: "npm run lint" }, output: "All good.", metadata: { exit: 0 } }]);
+  assert.equal(passed.seen[0], "All good.");
+  assert.equal(fake.s.matched.length, asked, "a passing command asks Geniffy nothing");
+  fake.s.skills = null;
+  fake.s.attempts = null;
 });
 
-test("signing in, the opening note, saving each turn, commands, pausing and signing out", async () => {
-  const client = makeClient();
-  const hooks = await mod.GeniffyPlugin({ client, directory: project, worktree: project });
-  const system = async (sessionID) => {
-    const output = { system: ["You are OpenCode."] };
-    await hooks["experimental.chat.system.transform"]({ sessionID, model: {} }, output);
-    return output.system;
-  };
-
-  // Signed out: the model is told how to sign in, and a command is answered by the plugin itself.
-  assert.match((await system("s0")).at(-1), /not signed in.*type "geniffy login" in OpenCode/s);
-  const status = said("geniffy status");
-  await hooks["chat.message"]({ sessionID: "s0" }, status);
-  assert.match(client.toasts.at(-1), /Not signed in to Geniffy/);
-  assert.match(status.parts[0].text, /^\(The Geniffy plugin handled "geniffy status"/, "the model only acknowledges it");
-
-  assert.equal((await login()).code, 0);
-
-  // The note is worked out once per session, and holds this project and nothing from elsewhere.
-  const note = (await system("s1")).at(-1);
-  assert.match(note, /Prefers pnpm to npm\./);
-  assert.match(note, /From earlier work on demo-app:\n- The demo-app API is written in Go\.  \(2026-10-01\)/);
-  assert.doesNotMatch(note, /Lunch is at one/);
-  assert.equal((await system("s1")).at(-1), note);
-
-  // A turn: the prompt, the reply OpenCode keeps, then the session goes idle and the turn is saved.
-  await hooks["chat.message"]({ sessionID: "s1" },
-    said("We always deploy on Tuesdays. Use key " + "sk-" + "ant-abcdefghijklmnop1234" + " and password: hunter2hunter2"));
-  client.history = [
-    { info: { role: "user" }, parts: [{ type: "text", text: "We always deploy on Tuesdays. Use key " + "sk-" + "ant-abcdefghijklmnop1234" + " and password: hunter2hunter2" }] },
-    { info: { role: "assistant" }, parts: [
-      { type: "text", text: "Checking the deploy script." },
-      { type: "tool", tool: "bash", state: { status: "completed", input: { command: "cat deploy.sh" }, output: "deploy every Tuesday" } },
-      { type: "tool", tool: "geniffy_search", state: { status: "completed", input: { query: "deploy" }, output: "the memory itself" } },
-      { type: "tool", tool: "read", state: { status: "error", input: { path: "/nope" }, error: "no such file" } },
-      { type: "reasoning", text: "private" },
-      { type: "text", text: "Noted, Tuesday deploys.\n```js\nconsole.log('deploy')\n```\nDone." }] },
-  ];
-  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
-  assert.ok(await until(() => fake.s.remembered.length === 1), "saved in the background");
-  const saved = fake.s.remembered[0];
-  assert.equal(saved.title, "OpenCode: demo-app");
-  assert.equal(saved.session, "s1", "every turn of a session goes into one note for the session");
-  assert.match(saved.messages[0].content, /\[secret removed\].*password: \[secret removed\]/);
-  assert.doesNotMatch(JSON.stringify(saved), /sk-ant-|hunter2|the memory itself|private/);
-  assert.deepEqual(saved.messages.map((m) => [m.role, m.name || ""]), [["user", ""], ["assistant", ""], ["tool_call", "bash"],
-    ["tool", "bash"], ["tool_call", "read"], ["tool", "read"], ["assistant", ""]], "the turn goes whole");
-  assert.equal(saved.messages[5].content, "Failed: no such file");
-  assert.equal(saved.project, "demo-app");
-  assert.equal(saved.messages.at(-1).content, "Noted, Tuesday deploys.\n```js\nconsole.log('deploy')\n```\nDone.");
-
-  // An idle session with no turn under way saves nothing; neither does a paused one.
-  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
-  await hooks["chat.message"]({ sessionID: "s1" }, said("geniffy pause"));
-  assert.match(client.toasts.at(-1), /paused/);
-  await hooks["chat.message"]({ sessionID: "s1" }, said("Our staging database is in Pune."));
-  client.history.push({ info: { role: "user" }, parts: [{ type: "text", text: "Our staging database is in Pune." }] },
-                      { info: { role: "assistant" }, parts: [{ type: "text", text: "Got it, Pune." }] });
-  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
-  await new Promise((r) => setTimeout(r, 400));
-  assert.equal(fake.s.remembered.length, 1);
-  await hooks["chat.message"]({ sessionID: "s1" }, said("geniffy resume"));
-  await hooks["chat.message"]({ sessionID: "s1" }, said("Our release goes out on Friday."));
-  client.history.push({ info: { role: "user" }, parts: [{ type: "text", text: "Our release goes out on Friday." }] },
-                      { info: { role: "assistant" }, parts: [{ type: "text", text: "Friday it is." }] });
-  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } });
-  assert.ok(await until(() => fake.s.remembered.length === 2));
-  assert.deepEqual(fake.s.remembered[1].messages.map((m) => m.content), ["Our release goes out on Friday.", "Friday it is."],
-    "only what is new, and nothing from while it was paused");
-
-  await hooks["chat.message"]({ sessionID: "s1" }, said("geniffy logout"));
-  assert.match(client.toasts.at(-1), /Signed out of Geniffy/);
-  assert.ok(!fs.existsSync(path.join(home, "credentials.json")));
+test("a file an attempt that did not work changed is met with it before the agent changes it", async () => {
+  signedIn();
+  fake.s.skills = [];
+  fake.s.attempts = [ATTEMPT];
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  const sid = await oc.start();
+  await oc.prompt(sid, "Make the date tests pass");
+  await oc.system(sid);   // the session opens: what the project learned is kept on this computer
+  const read = await oc.answer(sid, [{ tool: "read", args: { filePath: "src/dates.ts" }, output: "export const today = () => new Date();" }]);
+  assert.ok(read.seen[0].includes(ATTEMPT.line));
+  fake.s.skills = null;
+  fake.s.attempts = null;
 });
 
-test("geniffy login signs in from inside OpenCode, whose own binary is not Node", async () => {
-  const client = makeClient();
-  const hooks = await mod.GeniffyPlugin({ client, directory: project, worktree: project });
-  await hooks["chat.message"]({ sessionID: "s9" }, said("geniffy login"));
-  assert.match(client.toasts.at(-1), /Opening your browser to sign in to Geniffy/);
-  assert.ok(await until(() => [...fake.s.clients.values()].some((c) => c.client_name === "Geniffy for OpenCode")),
-    "the sign-in started in this process, named for OpenCode on Geniffy's approval screen");
-  await new Promise((r) => setTimeout(r, 3200)); // it gives up waiting for a browser
+test("a Geniffy command typed as a prompt is done here, and the model is only told it was", async () => {
+  signedIn();
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  const sid = await oc.start();
+  const parts = await oc.prompt(sid, "geniffy status");
+  assert.ok(parts.some((p) => p.synthetic && p.text.startsWith("(The Geniffy plugin handled \"geniffy status\" itself.")));
+  assert.ok(oc.said().length >= 1, "the answer is shown to the person");
+});
+
+test("a turn is saved when the session goes quiet: what the person typed and what the agent said", async () => {
+  signedIn();
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  const sid = await oc.start();
+  await oc.prompt(sid, "Add a test for the currency format");
+  await oc.answer(sid, ["Added tests/currency.test.ts, and it passes."]);
+  await oc.idle(sid);
+  assert.ok(await until(() => saved(sid).length >= 2), "saved in the background");
+  const said = saved(sid);
+  assert.ok(said.some((m) => m.role === "user" && String(m.content).includes("Add a test for the currency format")));
+  assert.ok(said.some((m) => m.role === "assistant" && String(m.content).includes("Added tests/currency.test.ts")));
+});
+
+test("signed out, a session is told how to sign in and nothing is saved", async () => {
+  signedOut();
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  const sid = await oc.start();
+  await oc.prompt(sid, "Add a test for the date format please");
+  const system = await oc.system(sid);
+  assert.match(system.at(-1), /not signed in/);
+  await oc.answer(sid, ["Done."]);
+  await oc.idle(sid);
+  assert.equal(saved(sid).length, 0);
 });

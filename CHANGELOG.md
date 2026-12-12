@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+- **OpenCode 2.** The same package works on OpenCode 1 and OpenCode 2. On OpenCode 2, list it under `plugins` in
+  `opencode.json`. Every step of a session is written down as it happens and saved when the turn ends, the memory tools
+  and the Geniffy commands are added, and a command's answer shows in the session without reaching the model.
+- **Memory with every message.** What your memory holds that clearly bears on what you just asked goes with it, unseen on
+  the screen: the memories, rules, skills and lessons, and what was tried before and did not work. Each thing once a
+  session, and nothing at all when nothing clearly bears on it.
+- **Before a file is changed.** When the agent reads a file that a fix that did not work changed, or that one of the
+  project's rules names, it is told first, once a session. Nothing is stopped.
+- **The opening briefing.** A session opens with Geniffy's briefing for the project: where things stand, what is due,
+  the rules and skills that apply and what happened last time, then the memories.
+- **Saving, as in the other add-ons.** Each turn is saved whole, with the tokens each model used, what each tool did and
+  the lines an edit changed; secrets are removed on the computer; a save that could not be sent goes with the next.
+
 ## 0.4.2
 
 - The shared skills code, as in the Claude Code add-on 0.5.1: every command a line runs is read, on each of its

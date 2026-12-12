@@ -10,9 +10,19 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
     clients: new Map(), codes: new Map(), access: new Map(), refresh: new Map(),
     refreshCalls: 0, revoked: [], remembered: [], ended: false, deny: false, scope, accessTtl,
     key: null, briefing: null, briefed: [],   // set briefing to answer the briefing tool, as a Geniffy with briefings does
+    // set turn (args => reply) to answer a briefing asked for one prompt, as a Geniffy with turns (3.13) does; left
+    // null, such a call is answered as any briefing is, as a Geniffy from before turns would
+    turn: null, turns: [],
     // set skills (an array) to answer the skills tools, as a Geniffy with skills does: a skill with `only` is matched
     // only by an error holding those words
     skills: null, matched: [], listed: [], checked: [], outcomes: [],
+    // set attempts (an array) beside skills, as a Geniffy 3.10 does: fixes tried before that did not work, matched by
+    // `only` the same way; left null, the skills tool sends none, as a Geniffy from before 3.10
+    attempts: null,
+    // 0.6: the project's rules beside its skills in the list (a Geniffy server from 7 Dec), and its AGENTS.md section
+    rules: null, agentsMd: "",
+    // a save that takes a while, and one refused once so many went through (the network gone halfway)
+    slowMs: 0, refuseAfter: null,
   };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, base);
@@ -93,6 +103,10 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
         return json(401, { error: "invalid_token" }, { "WWW-Authenticate": 'Bearer error="invalid_token"' });
       }
       const { id: rid, method, params } = JSON.parse(raw);
+      // a zero byte or half an emoji anywhere in a call and it is refused whole, as Geniffy did before 3.12
+      if (/(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/i.test(raw)) {
+        return json(200, { jsonrpc: "2.0", id: rid, error: { code: -32603, message: "Something went wrong on Geniffy's side." } });
+      }
       const ok = (result) => json(200, { jsonrpc: "2.0", id: rid, result });
       const toolResult = (data) => ok({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
       if (method === "ping") return ok({});
@@ -110,6 +124,10 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
               source: { title: "Call with Priya" } },
           ] });
         }
+        if (name === "briefing" && args.turn && s.turn) {
+          s.turns.push(args);
+          return toolResult(s.turn(args));
+        }
         if (name === "briefing" && s.briefing) {
           s.briefed.push(args);
           return toolResult(s.briefing);
@@ -124,15 +142,23 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
             s.checked.push(args);
             return toolResult({ id: args.id, status: "current", review: args.ok ? "live" : "parked", missing: args.missing || [] });
           }
+          const tried = s.attempts === null ? {} : { attempts: s.attempts };
+          if (args.format === "agents_md") {   // 0.6: the project's AGENTS.md section, as a Geniffy 3.11 writes it
+            s.listed.push(args);
+            return toolResult({ skills: [], attempts: [], markdown: s.agentsMd });
+          }
           if (args.error) {
             s.matched.push(args);
-            return toolResult({ skills: s.skills.filter((k) => !k.only || args.error.includes(k.only)) });
+            const fits = (k) => !k.only || args.error.includes(k.only);
+            return toolResult({ skills: s.skills.filter(fits), ...(tried.attempts ? { attempts: tried.attempts.filter(fits) } : {}) });
           }
           s.listed.push(args);
-          return toolResult({ skills: s.skills });
+          return toolResult({ skills: s.skills, ...tried, ...(s.rules ? { rules: s.rules } : {}) });
         }
         if (name === "remember") {
           if (!s.scope.includes("memory:write")) return json(200, { jsonrpc: "2.0", id: rid, error: { code: -32602, message: "Unknown tool" } });
+          if (s.slowMs) await new Promise((ok) => setTimeout(ok, s.slowMs));
+          if (s.refuseAfter !== null && s.remembered.length >= s.refuseAfter) return json(503, { error: "unavailable" });
           s.remembered.push(args);
           return toolResult({ source: { id: "source:abc", title: args.title }, message: "Saved." });
         }
