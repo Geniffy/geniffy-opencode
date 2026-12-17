@@ -7,19 +7,19 @@
 //   a file was opened  opened     what the project's rules and failed attempts say about it, before the agent changes it
 //   a turn is over     over       what was written down of it (core/transcript.mjs), saved in the background
 //
-// One of these is made for each folder OpenCode works in, all of them in OpenCode's own process.
+// One of these is made for each folder OpenCode works in, all of them in OpenCode's own process. 0.6: each does its work
+// with the sign-in of the place its folder saves into, the person's own memory or a team's (core/places.mjs).
 import path from "node:path";
 import { command, run } from "./core/commands.mjs";
 import {
-  MCP_URL, apiKey, canSave, credentials, jobsWaiting, projectName, readJson, removeFile, safe, setSessionHead, setState, state, sweepTurns,
-  writeJson,
+  MCP_URL, aboutPlaces, apiKey, canSave, credentials, forFolder, jobsWaiting, offLine, placeName, places, projectName, readJson,
+  removeFile, safe, setSessionHead, setState, state, sweepTurns, where, workIn, writeJson,
 } from "./core/lib.mjs";
 import { recall } from "./core/memory.mjs";
 import { beforeEdit, keepKnown, recallForPrompt } from "./core/moments.mjs";
 import { handOver, sendWaiting, settled } from "./core/outbox.mjs";
 import { gitInfo } from "./core/record.mjs";
 import { checkSkills, onFailure, onSuccess, readsFailed } from "./core/skills.mjs";
-import { SIGN_IN } from "./core/tool.mjs";
 import { logOf } from "./core/transcript.mjs";
 
 // ── small things both versions use ──────────────────────────────────────────────────────────────────────
@@ -92,21 +92,41 @@ const UNUSED_MS = 4 * 3600_000, MISSED_MS = 60_000;
 // what is only good to know, where there is a place on the screen for such things.
 export function geniffy({ dir, show = () => {}, hint = () => {} }) {
   const project = projectName(dir), notes = new Map();
+  // Everything is done for this folder, with the sign-in of the place it saves into, whatever other folders OpenCode works
+  // in meanwhile.
+  const here = (fn) => forFolder(dir, fn);
 
-  function remind(session) {
+  // Whether what happens in this folder is saved: asked at every step of a session, so read at most once a second.
+  let saving = { at: 0, yes: false };
+  const canSaveHere = () => {
+    if (Date.now() - saving.at > 1000) saving = { at: Date.now(), yes: here(canSave) };
+    return saving.yes;
+  };
+
+  // What the person is told: a team's sign-in that ended, and where a folder saves the first time it is used on a
+  // computer signed in to more than one place, each once; and, signed out or off in this folder, a reminder once a day.
+  // A session's first prompt and the opening of the session are worked on at once, so the sign-in either of them finds
+  // ended is said by whichever tells first, and is the day's reminder: never a second line beside it.
+  function tell(session, { daily = false } = {}) {
+    const { once } = aboutPlaces(where());
+    const now = places.whereSaves(dir), off = !apiKey() && !now.file;   // as it is now, whatever the other found
     const today = new Date().toISOString().slice(0, 10);
-    if (state().reminded_on === today) return;
-    setState({ reminded_on: today });
-    show(`Geniffy memory is not signed in yet: ${SIGN_IN} to connect it.`, "info", session);
+    if ((daily || (off && once.length)) && state().reminded_on !== today) {
+      setState({ reminded_on: today });
+      if (!once.length && off) once.push(offLine(now));
+    }
+    for (const line of once) show(line, /^Geniffy saves this folder/.test(line) ? "info" : "warning", session);
   }
 
   // a Geniffy command, done here. Resolves to what came of it
-  const done = (session, name) => run(name, {
-    here: true, signedIn: (how) => show(how.message, how.ok ? "success" : "warning", session),
+  const done = (session, name) => here(() => {
+    saving.at = 0;
+    return run(name, { here: true, dir, signedIn: (how) => show(how.message, how.ok ? "success" : "warning", session) });
   });
 
-  async function open(session) {
+  const open = (session) => here(async () => {
     sweepTurns();
+    workIn(dir, { pin: true });   // the place this folder saves into, kept from its first session on
     if (canSave()) {
       sendWaiting();   // what could not be sent when an earlier turn ended
       // the commit the folder is on, so the first save can say which ones the session made
@@ -117,12 +137,12 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
     const looked = await checkSkills(project, dir, { session }).catch(() => null);
     if (looked?.listed) keepKnown(project, looked.listed, looked.gone);
     const told = await recall(dir, session);
-    if (!told.signedIn) remind(session);
+    tell(session, { daily: !told.signedIn });
     return told;
-  }
+  });
 
   function noteFor(session) {
-    const now = Date.now(), signedIn = Boolean(credentials()), had = notes.get(session);
+    const now = Date.now(), signedIn = here(() => Boolean(credentials())), had = notes.get(session);
     const good = had && now - had.used < UNUSED_MS && (had.signedIn || !signedIn) && !(had.missed && now - had.at > MISSED_MS);
     const one = good ? had : keep(notes, session, { at: now, signedIn });
     one.used = now;
@@ -138,17 +158,19 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
 
   // What to add to a prompt: { name, answer } for a Geniffy command, done here, { text } for what was learned before that
   // bears on it, or null. typed: what the person typed, where the prompt is what a command of theirs stands for.
-  async function asked(session, prompt, typed = prompt) {
+  const asked = (session, prompt, typed = prompt) => here(async () => {
     const name = command(prompt);
     if (name) return { name, answer: await done(session, name) };
     noteFor(session);   // begun now, so the system prompt waits less for it
+    workIn(dir, { pin: true });
     const told = await recallForPrompt({ session, project, prompt: typed });
     if (told) hint(told.notice);
+    tell(session);      // a team's sign-in that ended as this prompt asked, said at once
     return told;
-  }
+  });
 
   // What to add to a command's output, or null. code: how it ended, where that is known
-  async function ran(session, { command: line, output, code, call }) {
+  const ran = (session, { command: line, output, code, call }) => here(async () => {
     const failed = (Number.isInteger(code) && code !== 0) || readsFailed(output);   // one piped through tail ends at zero
     if (!failed) {
       await onSuccess({ session, command: line });
@@ -157,10 +179,10 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
     const told = await onFailure({ session, project, command: line, output: output || `exit code ${code}`, call, cwd: dir });
     if (told) hint(told.notice);
     return told?.text || null;
-  }
+  });
 
   // What to add to what the agent sees of a file, or null
-  async function opened(session, files) {
+  const opened = (session, files) => here(async () => {
     for (const file of files) {
       const told = await beforeEdit({ session, project, file, cwd: dir });
       if (!told) continue;
@@ -168,13 +190,17 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
       return told.text;
     }
     return null;
-  }
+  });
 
   // event: "Stop" when the agent finished, "StopFailure" when an error or the person stopped it, "SessionEnd" when
-  // OpenCode was closed
-  const over = (session, event = "Stop") => handOver({ session, transcript: logOf(session), dir, cwd: dir, event });
+  // OpenCode was closed. place: where the session saves now, so a save sent later goes there too.
+  const over = (session, event = "Stop") => here(() => {
+    const at = workIn(dir, { pin: true });
+    return handOver({ session, transcript: logOf(session), dir, cwd: dir, event,
+                      ...(apiKey() ? {} : { place: { id: at.id || null, name: placeName(at) } }) });
+  });
 
-  return { project, noteFor, done, asked, ran, opened, over };
+  return { project, noteFor, done, asked, ran, opened, over, saving: canSaveHere };
 }
 
 // As OpenCode closes: the saves under way are waited for, and on a server, which may be switched off a moment later,

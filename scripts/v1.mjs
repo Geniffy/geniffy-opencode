@@ -8,7 +8,7 @@
 //   event                                 a session began, changed or went quiet: a quiet one has its turn over
 //   dispose                               OpenCode closes
 import path from "node:path";
-import { MCP_URL, apiKey, canSave } from "./core/lib.mjs";
+import { MCP_URL, apiKey } from "./core/lib.mjs";
 import { changesInPatch } from "./core/record.mjs";
 import { note } from "./core/transcript.mjs";
 import {
@@ -28,6 +28,7 @@ export async function server({ client, directory, worktree }) {
   const show = safely(async (message, variant = "info") =>
     client?.tui?.showToast?.({ body: { message, variant, ...(message.length > 90 ? { duration: 12_000 } : {}) } }));
   const memory = geniffy({ dir, show, hint: show });
+  const canSave = memory.saving;                    // saving into the place this folder saves into
   let servers = ["geniffy"];                        // the MCP servers that are Geniffy's, by name
   const own = (tool) => servers.some((name) => tool.startsWith(`${name}_`));
 

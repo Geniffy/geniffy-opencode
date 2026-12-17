@@ -34,7 +34,22 @@ copy:
 The plugin runs inside OpenCode, so there is nothing else to install.
 
 On a server or in CI there is no browser: set `GENIFFY_API_KEY`, with a key from **API keys** in the Geniffy app, and
-automatic memory uses it instead of a sign-in. It reaches your own memory.
+automatic memory uses it instead of a sign-in. It reaches the memory it was made in: your own, or a team's.
+
+### Your own memory and a team's
+
+When you are in a team on Geniffy, the approval screen of `geniffy login` asks where the sign-in saves: **Personal** or
+the team. The folder you typed it in saves there from then on, and so do the other repositories of its owner on this
+computer (`github.com/acme`) that never had a place chosen. A repository you open for the first time saves where its
+owner's others were chosen to go, else into Personal, and OpenCode says once where that is. A repository keeps its
+place, so a later sign-in never moves it unseen: to move one, type `geniffy login` in it and choose again.
+`geniffy status` says where the folder you are in saves, and why.
+
+The memory tools have a sign-in of their own, made by `opencode mcp auth geniffy`, and reach the place chosen then, from
+every folder. To point them at another place, run `opencode mcp auth geniffy` again and choose it.
+
+This computer keeps one sign-in for each place. When you leave a team, its sign-in ends: OpenCode says so once, and the
+repositories that saved there save nothing until you choose a place for them again. Nothing goes into Personal instead.
 
 ## What it does
 
@@ -62,10 +77,10 @@ Type these in a chat. The plugin answers them itself (the answer shows as a noti
 
 | Command | |
 | --- | --- |
-| `geniffy login` | Sign in for automatic memory (once per computer) |
-| `geniffy status` | Whether you're signed in, whether saving is on, and what was saved last |
+| `geniffy login` | Sign in for automatic memory (once per computer). In a team, also choose where this folder saves: Personal or the team |
+| `geniffy status` | Whether you're signed in, where this folder saves, whether saving is on, and what was saved last |
 | `geniffy pause`, `geniffy resume` | Stop or restart saving. Sessions still start with what Geniffy remembers |
-| `geniffy logout` | Sign out on this computer |
+| `geniffy logout` | Sign out on this computer, from every place |
 
 ## What stays on your computer
 
@@ -74,8 +89,9 @@ Type these in a chat. The plugin answers them itself (the answer shows as a noti
 - **Code.** Code blocks are left out: your repository holds your code, and the memory holds what was decided.
 - **Commands.** The Geniffy commands aren't saved.
 - **Everything, while paused.** `geniffy pause` stops saving until you resume.
-- **The sign-in itself** lives in `~/.geniffy/opencode/`, readable only by you. `geniffy logout` ends it at
-  Geniffy and deletes it here.
+- **The sign-ins themselves**, one for each place, and where each repository saves (its folder, and the owner its
+  remote names) live in `~/.geniffy/opencode/`, readable only by you. `geniffy logout` ends them at Geniffy and deletes
+  them here.
 
 ## One memory, in every app
 

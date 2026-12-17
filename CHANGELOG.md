@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+
+- **Your own memory and a team's.** In a team on Geniffy, `geniffy login` asks where the sign-in saves, Personal or the
+  team, and the folder you typed it in saves there from then on. So do the other repositories of its owner on this
+  computer (`github.com/acme`) that never had a place chosen, and a repository opened for the first time goes where its
+  owner's others were chosen to go, else into Personal, and says so once. A repository keeps its place: a later sign-in
+  never moves it unseen. This computer keeps one sign-in for each place; signing in to a place again ends the one
+  before. `geniffy status` says where the folder saves and why, and a session's briefing says when it is a team's.
+  OpenCode working in several folders at once keeps each to its own place.
+- **Leaving a team.** When you leave a team, or its Admins remove you, the next call is refused and OpenCode says
+  "You're no longer in Acme" once. The repositories that saved there save nothing until you choose a place for them
+  again; nothing goes into Personal instead.
+- **A save goes where its session went.** One sent later, from another folder, still goes to the place its session
+  saved into.
+
 ## 0.5.0
 
 - **OpenCode 2.** The same package works on OpenCode 1 and OpenCode 2. On OpenCode 2, list it under `plugins` in

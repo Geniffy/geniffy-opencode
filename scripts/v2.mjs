@@ -7,7 +7,7 @@
 //   tool "execute.after"    a tool that ended, before the agent sees what came back
 //   command, mcp            Geniffy's commands and its memory tools
 import path from "node:path";
-import { MCP_URL, apiKey, canSave } from "./core/lib.mjs";
+import { MCP_URL, apiKey } from "./core/lib.mjs";
 import { changesInPatch, saidText, toolResult } from "./core/record.mjs";
 import { note } from "./core/transcript.mjs";
 import { COMMANDS, HANDLED, closing, folderOf, geniffy, handledNote, isGeniffy, keep, safely, within } from "./session.mjs";
@@ -64,6 +64,7 @@ export async function setup(ctx) {
   }));
   const say = (id, line) => (busy.has(id) ? waiting.set(id, [waiting.get(id), line].filter(Boolean).join("\n")) : post(id, line));
   const memory = geniffy({ dir, show: (line, _kind, session) => say(session, line) });
+  const canSave = memory.saving;                     // saving into the place this folder saves into
 
   // ── a session as it happens ───────────────────────────────────────────────────────────────────────────
   // Nothing of it is written down while saving is off, so nothing of that time is ever saved.

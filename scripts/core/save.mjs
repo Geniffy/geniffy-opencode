@@ -13,7 +13,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   HOME, TOOL, TOOL_NAME, addonVersion, cursorOf, exchange, jobs, keepCursor, projectName, readJson, removeFile, safe,
-  sessionHead, setSessionHead, setState, tool, writeJson,
+  places, sessionHead, setSessionHead, setState, tool, writeJson,
 } from "./lib.mjs";
 import { remove, take } from "./files.mjs";
 import { linesFrom, placeOfSave, sizeOf } from "./lines.mjs";
@@ -71,7 +71,7 @@ async function written(job) {
   }
 }
 
-async function saveTranscript({ session, transcript, dir, cwd, event }) {
+async function saveTranscript({ session, transcript, dir, cwd, event }, into) {
   const project = projectName(dir);
   let cursor = cursorOf(session);
   const { at, since = "", partly = false } = placeOfSave(transcript, cursor);
@@ -98,7 +98,7 @@ async function saveTranscript({ session, transcript, dir, cwd, event }) {
       ...(repo ? { head: repo.head, ...(repo.remote ? { remote: repo.remote } : {}), ...(repo.commits.length ? { commits: repo.commits } : {}) } : {}),
       ...(finished ? { finished: true } : {}),
     };
-    await tool("remember", { messages: p.messages, title: `${TOOL_NAME}: ${project}`, project, session, session_meta: meta }, { timeoutMs: 30_000 });
+    await tool("remember", { messages: p.messages, title: `${TOOL_NAME}: ${project}`, project, session, session_meta: meta }, { timeoutMs: 30_000, at: into });
     cursor = keepCursor(session, { ...p.stop, ids: p.ids, open: p.open, subs: now, ...(noCount ? { partly: true } : {}) }, cursor?.at);
     if (repo) setSessionHead(session, repo.head, now);
     first = false;
@@ -142,7 +142,7 @@ async function saveTranscript({ session, transcript, dir, cwd, event }) {
 }
 
 // Where the session has no file of its own: the turn's prompts and the agent's last words.
-async function saveTurn({ session, dir, cwd, prompts, last }) {
+async function saveTurn({ session, dir, cwd, prompts, last }, into) {
   const messages = exchange(prompts || [], last);
   if (!messages) return;
   const project = projectName(dir), now = new Date().toISOString();
@@ -150,7 +150,7 @@ async function saveTurn({ session, dir, cwd, prompts, last }) {
   const meta = { tool: TOOL, addon: addonVersion(), finished: true,
                  ...(repo ? { head: repo.head, ...(repo.branch ? { branch: repo.branch } : {}), ...(repo.remote ? { remote: repo.remote } : {}),
                               ...(repo.commits.length ? { commits: repo.commits } : {}) } : {}) };
-  await tool("remember", { messages, title: `${TOOL_NAME}: ${project}`, project, session, session_meta: meta }, { timeoutMs: 30_000 });
+  await tool("remember", { messages, title: `${TOOL_NAME}: ${project}`, project, session, session_meta: meta }, { timeoutMs: 30_000, at: into });
   if (repo) setSessionHead(session, repo.head, now);
   setState({ last_saved_at: new Date().toISOString(), last_saved_project: project, last_error: null });
 }
@@ -167,16 +167,20 @@ function sentWith(session, name) {
 export async function save(name) {
   const job = readJson(name);
   if (!job?.session) return removeFile(name);
+  // sent with the sign-in of the place its session saved into when it was made, wherever this runs; one from an older
+  // add-on, with its folder's. Worked out here alone: an app that runs saves inside itself (OpenCode) may be working in
+  // another folder meanwhile.
+  const into = places.whereSaves(job.dir, job.place ? { place: job.place } : {});
   let free = null;
   try {
     free = await hold(job.session);
     if (!free) throw new Error("Another save of this session was still under way.");
     if (job.transcript) await written(job);
     if (job.transcript && sizeOf(job.transcript) >= 0) {
-      await saveTranscript(job);
+      await saveTranscript(job, into);
       sentWith(job.session, name);
     } else if (!(cursorOf(job.session)?.bytes > 0)) {
-      await saveTurn(job);
+      await saveTurn(job, into);
     }
     removeFile(name);
   } catch (err) {
