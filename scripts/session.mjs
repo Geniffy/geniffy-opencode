@@ -15,8 +15,8 @@ import {
   MCP_URL, aboutPlaces, apiKey, canSave, credentials, forFolder, jobsWaiting, offLine, placeName, places, projectName, readJson,
   removeFile, safe, setSessionHead, setState, state, sweepTurns, where, workIn, writeJson,
 } from "./core/lib.mjs";
-import { recall } from "./core/memory.mjs";
-import { beforeEdit, keepKnown, recallForPrompt } from "./core/moments.mjs";
+import { opening, recall } from "./core/memory.mjs";
+import { beforeEdit, keepKnown, keepNotes, notesOf, recallForPrompt } from "./core/moments.mjs";
 import { handOver, sendWaiting, settled } from "./core/outbox.mjs";
 import { gitInfo } from "./core/record.mjs";
 import { checkSkills, onFailure, onSuccess, readsFailed } from "./core/skills.mjs";
@@ -88,8 +88,8 @@ export const dropMark = (session) => removeFile(markFile(session));
 // answer.
 const UNUSED_MS = 4 * 3600_000, MISSED_MS = 60_000;
 
-// Two ways to put a line in front of the person: show(line, variant, session) for one they are to see, and hint(line) for
-// what is only good to know, where there is a place on the screen for such things.
+// Two ways to put a line in front of the person: show(line, variant, session) for one they are to see, and hint(line,
+// variant, session) for what Geniffy did as it happened (core/labels.mjs), where there is a place on the screen for it.
 export function geniffy({ dir, show = () => {}, hint = () => {} }) {
   const project = projectName(dir), notes = new Map();
   // Everything is done for this folder, with the sign-in of the place it saves into, whatever other folders OpenCode works
@@ -118,10 +118,10 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
     for (const line of once) show(line, /^Geniffy saves this folder/.test(line) ? "info" : "warning", session);
   }
 
-  // a Geniffy command, done here. Resolves to what came of it
-  const done = (session, name) => here(() => {
+  // a Geniffy command, done here. Resolves to what came of it. prompt: what was typed, for one with words of its own
+  const done = (session, name, prompt = "") => here(() => {
     saving.at = 0;
-    return run(name, { here: true, dir, signedIn: (how) => show(how.message, how.ok ? "success" : "warning", session) });
+    return run(name, { here: true, dir, prompt, signedIn: (how) => show(how.message, how.ok ? "success" : "warning", session) });
   });
 
   const open = (session) => here(async () => {
@@ -138,6 +138,12 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
     if (looked?.listed) keepKnown(project, looked.listed, looked.gone);
     const told = await recall(dir, session);
     tell(session, { daily: !told.signedIn });
+    // what the session opened with, in the words of every agent (core/labels.mjs); that Geniffy did not answer, once a
+    // session however often it is asked again
+    if (!(told.missed && notesOf(session).unreachable)) {
+      for (const line of opening(told)) hint(line, told.missed ? "warning" : "info", session);
+    }
+    if (told.missed) keepNotes(session, { unreachable: true });
     return told;
   });
 
@@ -160,11 +166,12 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
   // bears on it, or null. typed: what the person typed, where the prompt is what a command of theirs stands for.
   const asked = (session, prompt, typed = prompt) => here(async () => {
     const name = command(prompt);
-    if (name) return { name, answer: await done(session, name) };
-    noteFor(session);   // begun now, so the system prompt waits less for it
+    if (name) return { name, answer: await done(session, name, prompt) };
+    const opening = noteFor(session);   // begun now, so the system prompt waits less for it
     workIn(dir, { pin: true });
     const told = await recallForPrompt({ session, project, prompt: typed });
-    if (told) hint(told.notice);
+    await within(15_000, opening);      // what the session opened with is said first (the model waits for it anyway)
+    if (told?.notice) hint(told.notice, "info", session);
     tell(session);      // a team's sign-in that ended as this prompt asked, said at once
     return told;
   });
@@ -177,7 +184,7 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
       return null;
     }
     const told = await onFailure({ session, project, command: line, output: output || `exit code ${code}`, call, cwd: dir });
-    if (told) hint(told.notice);
+    if (told) hint(told.notice, "info", session);
     return told?.text || null;
   });
 
@@ -186,7 +193,7 @@ export function geniffy({ dir, show = () => {}, hint = () => {} }) {
     for (const file of files) {
       const told = await beforeEdit({ session, project, file, cwd: dir });
       if (!told) continue;
-      hint(told.notice);
+      hint(told.notice, "info", session);
       return told.text;
     }
     return null;

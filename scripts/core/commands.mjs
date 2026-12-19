@@ -6,18 +6,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { read } from "./files.mjs";
 import {
-  CHOOSE, aboutPlaces, apiKey, call, credentials, discover, dropLogs, fetchWithin, listed, offLine, placeName, places,
-  removeFile, savesInto, setState, signedInAnywhere, state, where, workIn,
+  CHOOSE, aboutPlaces, addonVersion, apiKey, call, credentials, discover, dropLogs, fetchWithin, listed, offLine, placeName, places,
+  removeFile, savesInto, scrub, setState, signedInAnywhere, state, tool, where, workIn,
 } from "./lib.mjs";
 import { signIn } from "./signin.mjs";
 import { SIGN_IN, TOOL_NAME } from "./tool.mjs";
 
 const NAMES = ["login", "logout", "status", "pause", "resume", "help"];
 const PATTERN = new RegExp(`^\\s*/?geniffy[\\s:_-]+(${NAMES.join("|")})\\s*\\.?\\s*$`, "i");
+// "geniffy feedback" and what follows it, however many lines; "problem:" or "praise:" first says which it is
+const FEEDBACK = /^\s*\/?geniffy[\s:_-]+feedback(?![\w-])[\s:,.-]*([\s\S]*)$/i;
+const KIND = /^(idea|problem|praise)\s*[:-]\s*/i;
+const MOST = 5000;   // what Geniffy takes in one message
 
 // The command a prompt is, or null for an ordinary prompt.
 export function command(prompt) {
-  const m = PATTERN.exec(String(prompt || ""));
+  const typed = String(prompt || "");
+  if (FEEDBACK.test(typed)) return "feedback";
+  const m = PATTERN.exec(typed);
   return m ? m[1].toLowerCase() : null;
 }
 
@@ -26,8 +32,8 @@ const LOGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "log
 // `here`: run the sign-in in this process, for an app that keeps its plugins running (OpenCode, whose own
 // binary is not Node), and tell `signedIn` how it ended. Otherwise it gets a process of its own, as a hook's process
 // ends with the hook. dir: the folder the command was typed in, which signing in chooses a place for, and whose place
-// status says.
-export async function run(name, { here = false, dir = null, signedIn = () => {} } = {}) {
+// status says. prompt: what was typed, for a command that carries words of its own (feedback).
+export async function run(name, { here = false, dir = null, signedIn = () => {}, prompt = "" } = {}) {
   if (name === "login") {
     // The sign-in waits for the browser for up to five minutes, longer than an app waits for a hook, so it
     // runs on its own and the chat goes on.
@@ -44,6 +50,7 @@ export async function run(name, { here = false, dir = null, signedIn = () => {} 
   }
   if (name === "logout") return logout();
   if (name === "status") return status(dir);
+  if (name === "feedback") return feedback(prompt, dir);
   if (name === "pause") {
     setState({ paused: true });
     removeFile("turns");
@@ -54,7 +61,33 @@ export async function run(name, { here = false, dir = null, signedIn = () => {} 
     return "Saving to Geniffy is back on, after every turn.";
   }
   return `Geniffy memory in ${TOOL_NAME}. Type: geniffy login (connect), geniffy status, geniffy pause, ` +
-    "geniffy resume, geniffy logout. To see or erase your memory, open https://geniffy.com/app.";
+    "geniffy resume, geniffy logout, or geniffy feedback and what to tell the Geniffy team. To see or erase your " +
+    "memory, open https://geniffy.com/app.";
+}
+
+// "geniffy feedback <words>": the words go to the Geniffy team as they were typed, through the memory server's feedback
+// tool, which says who sent them, from which agent and on which plan. Anything shaped like a secret is taken out first,
+// as from every save. An idea unless they start with "problem:" or "praise:".
+async function feedback(prompt, dir) {
+  let words = (FEEDBACK.exec(String(prompt || ""))?.[1] || "").trim();
+  const kind = (KIND.exec(words)?.[1] || "idea").toLowerCase();
+  words = scrub(words.replace(KIND, "")).trim();
+  if (!words) {
+    return "Type geniffy feedback and what you'd like the Geniffy team to know, in the same message. Start with " +
+      "problem: or praise: to say which it is; anything else goes as an idea.";
+  }
+  if (words.length > MOST) return `That is more than Geniffy takes in one message (${MOST.toLocaleString("en-US")} characters). Send it in parts.`;
+  if (!signedInAnywhere()) return `Not signed in to Geniffy: ${SIGN_IN}. Or write to the team from Help, Feedback in the Geniffy app.`;
+  workIn(dir || process.cwd());
+  try {
+    const sent = await tool("feedback", { text: words, kind }, { timeoutMs: 10000 });
+    return String(sent?.message || "Thank you. The Geniffy team reads every message.");
+  } catch (err) {
+    if (err.name === "NotSignedIn") return `The sign-in no longer works: ${SIGN_IN} again.`;
+    // Geniffy's own words when it refused (too much this hour), else that it did not answer
+    if (err.name === "ToolError" && !/^Geniffy answered HTTP/.test(err.message)) return err.message;
+    return "Geniffy didn't answer just now. Try again in a minute, or use Help, Feedback in the Geniffy app.";
+  }
 }
 
 // Every sign-in this computer keeps, one for each place, is ended at Geniffy and deleted here, with where each repository
@@ -85,9 +118,16 @@ async function logout() {
     " Your memory itself is unchanged: to see or erase it, open https://geniffy.com/app.";
 }
 
+// The add-on and its version first, as Claude Code's status says them, so a bug report can name which one it was;
+// then where things stand.
+async function status(dir) {
+  const v = addonVersion();
+  return `Geniffy for ${TOOL_NAME}${v ? ` ${v}` : ""}.\n${await standing(dir)}`;
+}
+
 // Whether this computer is signed in and saving, where this folder saves (Personal or a team) and why there, and what
 // happened last.
-async function status(dir) {
+async function standing(dir) {
   if (!signedInAnywhere()) return `Not signed in to Geniffy: ${SIGN_IN}.`;
   const at = workIn(dir || process.cwd()), lines = [];
   const everywhere = () => places.signIns().map(placeName);

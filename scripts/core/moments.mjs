@@ -13,6 +13,7 @@
 // asked for only when one applies. A prompt is one quick read, cut off after two and a half seconds.
 import fs from "node:fs";
 import path from "node:path";
+import { afterRecall, recalled as recalledLine } from "./labels.mjs";
 import { asking, credentials, readJson, scrub, tool, writeJson } from "./lib.mjs";
 import { repoRoot } from "./skills.mjs";
 
@@ -71,18 +72,30 @@ export function known(project) {
   return r && Date.now() - (r.at || 0) < KNOWN_FOR_MS ? r : null;
 }
 
-const recalled = (session) => readJson(recalledName(session))?.ids || [];
-const markRecalled = (session, ids) =>
-  writeJson(recalledName(session), { ids: [...new Set([...recalled(session), ...ids])], at: Date.now() });
+// What a session was told, kept on this computer for a couple of days: the ids of what it was handed, so nothing is
+// handed twice, and for the lines the person sees, whether Geniffy could not be reached and how many memories the
+// session's saves had taught when last said (labels.mjs).
+export const notesOf = (session) => readJson(recalledName(session)) || {};
+export const keepNotes = (session, patch) => writeJson(recalledName(session), { ...notesOf(session), ...patch, at: Date.now() });
+const recalled = (session) => notesOf(session).ids || [];
+const markRecalled = (session, ids) => keepNotes(session, { ids: [...new Set([...recalled(session), ...ids])] });
 
 // ── a prompt ─────────────────────────────────────────────────────────────────────────────────────────────────
-// Resolves to { text, notice } for the agent to get with the prompt, or null: a short or slash prompt, nothing that
-// clearly bears on it, all of it told already this session, or a Geniffy from before turns (it would send a whole
-// briefing, so it is not used).
+// Resolves to { text, notice }, either of them null, or null: text for the agent to get with the prompt, and notice, the
+// lines the person sees (labels.mjs): what was recalled, what the session's saves taught since they were last said, and
+// once a session that Geniffy could not be reached. Null for a short or slash prompt, a Geniffy from before turns (it
+// would send a whole briefing, so it is not used), or nothing to say: nothing clearly bears on the prompt, all of it was
+// told already this session, and no save taught anything new.
 export const TURN_CHARS = 2500;
 const HEAD = "Geniffy: from this project's memory, this may bear on what was just asked. Check that it fits before " +
   "you use it, and say so when it does not.";
 const list = (x) => (Array.isArray(x) ? x : []);
+
+function toSay(session, found, kept) {
+  const { lines, notes } = afterRecall(notesOf(session), found, kept);
+  keepNotes(session, notes);
+  return lines.length ? lines.join("\n") : null;
+}
 
 export async function recallForPrompt({ session, project, prompt }) {
   const words = String(prompt || "").trim();
@@ -95,16 +108,19 @@ export async function recallForPrompt({ session, project, prompt }) {
       skip_lessons: told.filter(Number.isInteger), skip_memories: told.filter((x) => /^memory:\d+$/.test(x)),
       ...asking(session),
     }, { timeoutMs: 2500 });
-  } catch {
-    return null;
+  } catch (err) {
+    // signed out, said where the sign-in is looked at; or refused, a Geniffy with no such tool: nothing to say here
+    if (err?.name === "NotSignedIn" || err?.code === -32601 || err?.code === -32602) return null;
+    const notice = toSay(session, null);
+    return notice ? { text: null, notice } : null;
   }
-  const said = found?.turn === true && typeof found.briefing === "string" ? found.briefing.trim() : "";
-  if (!said) return null;
+  if (found?.turn !== true) return null;
+  const said = typeof found.briefing === "string" ? found.briefing.trim() : "";
   const lessons = [...list(found.lessons), ...list(found.attempts)].map((x) => x?.id).filter(Number.isInteger);
   const memories = list(found.memories).map((m) => m?.id).filter((id) => /^memory:\d+$/.test(String(id)));
-  markRecalled(session, [...lessons, ...memories]);
-  const n = lessons.length + memories.length;
-  return { text: `${HEAD}\n\n${said}`, notice: `Geniffy recalled ${n > 1 ? `${n} things` : "one thing"} for this prompt.` };
+  if (said) markRecalled(session, [...lessons, ...memories]);
+  const notice = toSay(session, said ? Math.max(lessons.length + memories.length, 1) : 0, found.saved?.memories);
+  return said || notice ? { text: said ? `${HEAD}\n\n${said}` : null, notice } : null;
 }
 
 // ── an edit ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -176,6 +192,6 @@ export async function beforeEdit({ session, project, file, cwd }) {
   return {
     text: `Geniffy: before you change ${name}, this project learned in earlier sessions:\n${lines.join("\n")}\n` +
       "Keep it in mind for this change. Nothing is stopped.",
-    notice: `Geniffy: what this project learned about ${name}.`,
+    notice: recalledLine(lines.length, name),
   };
 }

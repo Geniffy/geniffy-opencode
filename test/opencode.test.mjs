@@ -105,6 +105,22 @@ test("a Geniffy command typed as a prompt is done here, and the model is only to
   assert.ok(oc.said().length >= 1, "the answer is shown to the person");
 });
 
+test("geniffy feedback goes to the Geniffy team as typed, and is not saved", async () => {
+  signedIn();
+  const dir = project("shop");
+  const oc = await openCode1({ dir });
+  const sid = await oc.start();
+  const before = fake.s.feedback.length;
+  const parts = await oc.prompt(sid, "geniffy feedback praise: the skills caught a migration I'd have broken");
+  assert.ok(parts.some((p) => p.synthetic && p.text.startsWith("(The Geniffy plugin handled \"geniffy feedback\" itself.")));
+  assert.deepEqual(fake.s.feedback.slice(before), [{ text: "the skills caught a migration I'd have broken", kind: "praise" }]);
+  assert.ok(oc.said().some((s) => /The Geniffy team reads every message/.test(JSON.stringify(s))), "the answer is shown to the person");
+  await oc.answer(sid, ["Thanks for sending that."]);
+  await oc.idle(sid);
+  await until(() => saved(sid).length > 0, 2000);   // whatever of the turn is saved, the feedback is not
+  assert.ok(!saved(sid).some((m) => String(m.content).includes("migration I'd have broken")), "nor saved as a memory");
+});
+
 test("a turn is saved when the session goes quiet: what the person typed and what the agent said", async () => {
   signedIn();
   const dir = project("shop");

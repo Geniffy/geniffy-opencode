@@ -25,7 +25,7 @@ test("a failed command's result gains the fix this project learned for that erro
   assert.match(seen[0], /Geniffy: this project has a proven fix for an error like this one/);
   assert.equal(fake.s.matched.at(-1).project, "shop");
   assert.match(fake.s.matched.at(-1).error, /\$ npm test -- dates$/);
-  assert.ok(oc.said().includes("Geniffy found a proven fix for this error."));
+  assert.ok(oc.said().includes("Geniffy: found a proven fix for this error."));
 });
 
 test("a failure piped through tail, which ends at exit code 0, still gets the fix, in both versions", async () => {

@@ -117,6 +117,9 @@ export async function openCode1({ dir, repository = dir, version = "1.19.6", mai
   const oc = {
     hooks, config, toasts, sessions,
     said: () => toasts.map((t) => t.message),
+    // 0.7: what Geniffy did, in the words of every agent (core/labels.mjs), and everything else it said
+    labels: () => toasts.map((t) => t.message).filter((m) => m.startsWith("Geniffy: ")),
+    told: () => toasts.map((t) => t.message).filter((m) => !m.startsWith("Geniffy: ")),
     async start({ parentID, fork, upto } = {}) {
       const id = next("ses"), born = now();
       const copied = fork ? structuredClone(sessions.get(fork).messages.slice(0, upto)).map(({ info, parts }) => {

@@ -68,6 +68,14 @@ Before a session opens, each skill is checked against the code on disk. A skill 
 set aside and never handed out; if it comes back (you were on another branch) the skill does too, and if it is still
 gone a day later the skill retires.
 
+What you see is said in the same words in every agent: a toast in OpenCode 1, and in OpenCode 2 a line in the session
+once the turn is over. A session opens on what it recalled: `Geniffy: recalled where things stand, 2 things due and 5
+memories`, or `Geniffy: nothing relevant yet` for a project it holds nothing about. A message something bears on gets
+`Geniffy: recalled 2 memories`, and as the session's saves teach Geniffy, `Geniffy: saved 3 memories`. When Geniffy
+does not answer, `Geniffy: could not reach memory, so nothing was recalled`, once a session. The next session here
+opens with the line that closes the last one: `Geniffy: your last session here saved 4 memories. Review them:` and the
+session's page.
+
 Geniffy learns the facts in each exchange and keeps each one with the line it came from and when it was said. A
 newer fact replaces an older one, and when nothing supports an answer, the model is told to say so.
 
@@ -78,8 +86,9 @@ Type these in a chat. The plugin answers them itself (the answer shows as a noti
 | Command | |
 | --- | --- |
 | `geniffy login` | Sign in for automatic memory (once per computer). In a team, also choose where this folder saves: Personal or the team |
-| `geniffy status` | Whether you're signed in, where this folder saves, whether saving is on, and what was saved last |
+| `geniffy status` | The add-on's version, whether you're signed in, where this folder saves, whether saving is on, and what was saved last |
 | `geniffy pause`, `geniffy resume` | Stop or restart saving. Sessions still start with what Geniffy remembers |
+| `geniffy feedback <text>` | Tell the Geniffy team something. Start with `problem:` or `praise:` to say which; you hear back when it ships |
 | `geniffy logout` | Sign out on this computer, from every place |
 
 ## What stays on your computer
@@ -106,7 +115,8 @@ npm test     # node --test, no dependencies
 ```
 
 Set `GENIFFY_API_URL` to point the plugin at another Geniffy server, and `GENIFFY_PLUGIN_HOME` to keep its files
-somewhere other than `~/.geniffy/opencode`.
+somewhere other than `~/.geniffy/opencode`. Which files every Geniffy add-on shares, and how to send a change, is
+in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

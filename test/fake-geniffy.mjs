@@ -27,6 +27,10 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
     // ({ id: a team's id or null for Personal, name }); left null, answers name no place, as a Geniffy from before
     // teams. placeOf: each sign-in's place; left: the teams the person is no longer in; into: where each tool call went.
     place: null, placeOf: new Map(), left: new Set(), into: [],
+    // 0.7: what "geniffy feedback" sent, and the words a refusal of it says (as Geniffy says too much in an hour)
+    feedback: [], refuseFeedback: null,
+    // 0.7: a Geniffy that does not answer its tools (down), for the line that says so
+    down: false,
   };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, base);
@@ -130,6 +134,7 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
       const toolResult = (data) => ok({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
       if (method === "ping") return ok({});
       if (method === "tools/call") {
+        if (s.down) return json(503, { error: "unavailable" });
         const { name, arguments: args } = params;
         s.into.push({ name, place: place?.id ?? null, project: args?.project });
         if (name === "profile") {
@@ -174,6 +179,12 @@ export async function startFake({ accessTtl = 3600, scope = "memory:read memory:
           }
           s.listed.push(args);
           return toolResult({ skills: s.skills, ...tried, ...(s.rules ? { rules: s.rules } : {}) });
+        }
+        if (name === "feedback") {
+          if (s.refuseFeedback) return ok({ content: [{ type: "text", text: s.refuseFeedback }], isError: true });
+          s.feedback.push(args);
+          return toolResult({ received: true, id: s.feedback.length, kind: args.kind || "idea",
+                              message: "Thank you. The Geniffy team reads every message, and you'll hear from us when it ships." });
         }
         if (name === "remember") {
           if (!s.scope.includes("memory:write")) return json(200, { jsonrpc: "2.0", id: rid, error: { code: -32602, message: "Unknown tool" } });

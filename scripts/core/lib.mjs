@@ -291,7 +291,8 @@ export async function call(method, params = {}, { timeoutMs = 15000, at = where(
     throw new NotSignedIn(String(body.error.message || `Not signed in to Geniffy: ${SIGN_IN}.`));
   }
   if (!res.ok || !body) throw new ToolError(`Geniffy answered HTTP ${res.status}.`);
-  if (body.error) throw new ToolError(body.error.message || "Geniffy refused the call.");
+  // refused, said with why (code): an older Geniffy that has no such tool answers -32601 or -32602
+  if (body.error) throw Object.assign(new ToolError(body.error.message || "Geniffy refused the call."), { code: body.error.code });
   return body.result;
 }
 

@@ -232,7 +232,7 @@ export async function onFailure({ session, project, command, output, call, cwd }
   }
   return {
     text: parts.join("\n\n"),
-    notice: skills.length ? `Geniffy found ${what} for this error${tried.length ? ", and what did not work" : ""}.`
+    notice: skills.length ? `Geniffy: found ${what} for this error${tried.length ? ", and what did not work" : ""}.`
       : "Geniffy: a fix for an error like this was tried before here and did not work.",
   };
 }

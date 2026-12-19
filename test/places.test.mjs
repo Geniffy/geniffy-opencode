@@ -86,7 +86,8 @@ test("each repository saves where it was chosen, its owner's others follow, and 
   assert.match(own.page, /Connected Your Geniffy memory is connected to OpenCode\. You can close this tab\./);
   const billing = await openCode1({ dir: f.billing });
   await opened(billing);
-  assert.deepEqual(billing.said(), [], "one place: nothing new is said");
+  assert.deepEqual(billing.told(), [], "one place: nothing new is said");
+  assert.deepEqual(billing.labels(), ["Geniffy: recalled 2 memories"], "what the session opened with, as in every agent");
 
   // Signed in to Acme from a work repository: it saves there, and so does the other one of github.com/acme.
   const team = await login(f.shipments, ACME);
@@ -98,18 +99,18 @@ test("each repository saves where it was chosen, its owner's others follow, and 
   const b = await opened(billing);
   assert.match((await billing.system(b)).at(-1), /^You have the Geniffy memory of Acme, a team this user is in/);
   assert.deepEqual(went("profile").at(-1), [undefined, ACME.id], "the briefing came from Acme");
-  assert.deepEqual(billing.said(), []);
+  assert.deepEqual(billing.told(), []);
 
   // A repository of the same owner, never used: Acme, shown once. One outside git: Personal, shown once too.
   const api = await openCode1({ dir: f.api });
   await opened(api);
-  assert.deepEqual(api.toasts.map((t) => [t.message, t.variant]),
+  assert.deepEqual(api.toasts.filter((t) => !t.message.startsWith("Geniffy: ")).map((t) => [t.message, t.variant]),
                    [[`Geniffy saves this folder into Acme, like your other github.com/acme repositories. To choose another place, ${AGAIN}`, "info"]]);
   await opened(api);
-  assert.equal(api.said().length, 1, "once");
+  assert.equal(api.told().length, 1, "once");
   const loose = await openCode1({ dir: f.loose });
   await opened(loose);
-  assert.deepEqual(loose.said(), ["Geniffy saves this folder into Personal. To save it into Acme instead, choose it when you sign in " +
+  assert.deepEqual(loose.told(), ["Geniffy saves this folder into Personal. To save it into Acme instead, choose it when you sign in " +
     'from this folder: type "geniffy login" in OpenCode.']);
 
   // Two folders at work in the same OpenCode at once: each turn is saved where its own folder saves.
@@ -123,7 +124,7 @@ test("each repository saves where it was chosen, its owner's others follow, and 
 
   // Status says where this folder saves, and why there: typed in OpenCode 1, and as /geniffy-status in OpenCode 2.
   await shipments.prompt(s, "geniffy status");
-  assert.match(shipments.said().at(-1), /reading and saving\.\nThis folder saves into Acme: you chose it here\. To choose another place, sign in from this folder: type "geniffy login" in OpenCode\.\nSigned in on this computer to Personal and Acme\.\nSaving: on/);
+  assert.match(shipments.told().at(-1), /reading and saving\.\nThis folder saves into Acme: you chose it here\. To choose another place, sign in from this folder: type "geniffy login" in OpenCode\.\nSigned in on this computer to Personal and Acme\.\nSaving: on/);
   const two = await (await openCode2({ dir: f.api })).load();
   await two.run(await two.start(), "geniffy-status");
   assert.ok(await until(() => two.lines.length));
@@ -147,7 +148,7 @@ test("each repository saves where it was chosen, its owner's others follow, and 
 
   // Signing out ends every sign-in and forgets where each repository saves.
   await notes.prompt(n, "geniffy logout");
-  assert.match(notes.said().at(-1), /^Signed out of Geniffy on this computer, from Personal and Acme, and nothing more is saved from here\./);
+  assert.match(notes.told().at(-1), /^Signed out of Geniffy on this computer, from Personal and Acme, and nothing more is saved from here\./);
   assert.equal(fake.s.revoked.length, 4, "the two replaced along the way, and the two kept");
   for (const left of ["credentials.json", "places", "projects.json"]) assert.ok(!fs.existsSync(path.join(home, left)), left);
 });
@@ -210,14 +211,14 @@ test("a refresh refused because its person left the team is said where it happen
   fake.s.left.add(ACME.id);
   const oc = await openCode1({ dir: f.shipments });
   const sid = await opened(oc);
-  assert.deepEqual(oc.toasts.map((t) => [t.message, t.variant]),
+  assert.deepEqual(oc.toasts.filter((t) => !t.message.startsWith("Geniffy: ")).map((t) => [t.message, t.variant]),
                    [['You\'re no longer in Acme. Sign in again to choose where your agent saves: type "geniffy login" in OpenCode.', "warning"]]);
   assert.ok(!fs.existsSync(file), "the sign-in is gone from this computer");
   await turn(oc, sid, "And did the weekly export run?");
   await opened(oc);
-  assert.equal(oc.said().length, 1, "said once");
+  assert.equal(oc.told().length, 1, "said once");
   await oc.prompt(sid, "geniffy status");
-  assert.match(oc.said().at(-1), /^Not signed in/, "no other place on this computer");
+  assert.match(oc.told().at(-1), /^Geniffy for OpenCode \d+\.\d+\.\d+\.\nNot signed in/, "no other place on this computer");
 });
 
 test("a sign-in from an add-on before teams counts as Personal until Geniffy says where it saves", async () => {
@@ -235,7 +236,7 @@ test("a sign-in from an add-on before teams counts as Personal until Geniffy say
   assert.ok(!fs.existsSync(path.join(home, "credentials.json")), "it was Acme's all along");
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, "places", `${ACME.id}.json`), "utf8")).place.name, "Acme");
   await oc.prompt(sid, "geniffy status");
-  assert.match(oc.said().at(-1), /\nThis folder saves into Acme\.\nSigned in on this computer to Acme\.\n/);
+  assert.match(oc.told().at(-1), /\nThis folder saves into Acme\.\nSigned in on this computer to Acme\.\n/);
 });
 
 test("a save goes where its session went, whichever folder sends it later", async () => {
@@ -267,13 +268,13 @@ test("signed in to two teams and not to Personal, a folder no one chose for wait
   await login(globex, GLOBEX);
   const loose = await openCode1({ dir: f.loose });
   const sid = await opened(loose);
-  assert.deepEqual(loose.toasts.map((t) => [t.message, t.variant]), [["Geniffy is off in this folder: this computer is signed in to " +
+  assert.deepEqual(loose.toasts.filter((t) => !t.message.startsWith("Geniffy: ")).map((t) => [t.message, t.variant]), [["Geniffy is off in this folder: this computer is signed in to " +
     `Acme and Globex, and no place was chosen for this folder. To choose where it saves, ${AGAIN}`, "warning"]]);
   await turn(loose, sid, "Nothing here should go to either company.");
   await settled(8000);
   assert.equal(went("remember").length, 0);
   await loose.prompt(sid, "geniffy status");
-  assert.match(loose.said().at(-1), /^Geniffy is off in this folder: .*\nSigned in on this computer to Acme and Globex\.$/);
+  assert.match(loose.told().at(-1), /^Geniffy for OpenCode \d+\.\d+\.\d+\.\nGeniffy is off in this folder: .*\nSigned in on this computer to Acme and Globex\.$/);
   const billing = await openCode1({ dir: f.billing });       // github.com/acme, never used: Acme's
   const b = await billing.start();
   await turn(billing, b, "Billing runs on the first.");

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0
+
+- **What Geniffy did, in the same words in every agent**, in OpenCode 1 as a toast and now in OpenCode 2 too, as a
+  line in the session once the turn is over. A session opens on what it recalled (`Geniffy: recalled where things
+  stand, 2 things due and 5 memories`) or `Geniffy: nothing relevant yet` for a project it holds nothing about; a
+  prompt says `Geniffy: recalled 2 memories` when something bears on it and nothing when nothing does; and as the
+  session's saves teach Geniffy, the next prompt says `Geniffy: saved 3 memories`. A Geniffy that does not answer is
+  said once a session (`Geniffy: could not reach memory, so nothing was recalled`), never as an empty memory. The next
+  session here opens with the line that closes the last one, once: `Geniffy: your last session here saved 4 memories.
+  Review them:` and its page. A fix for an error says `Geniffy: found a proven fix for this error`, and a file about to
+  change `Geniffy: recalled 2 memories about calm.css`. Claude Code, Codex and Cursor say the same.
+
+- **Feedback from OpenCode.** `geniffy feedback` and what you'd like the Geniffy team to know, in one message.
+  Start with `problem:` or `praise:` to say which it is; anything else goes as an idea. The plugin sends your words as
+  you typed them, a secret taken out first, and the model is only told it was sent. The team reads every message, and
+  you hear from them when what you asked for ships. Nothing of it is saved to your memory.
+- **`geniffy status` opens with the add-on and its version** (`Geniffy for OpenCode 0.7.0.`), as Claude
+  Code's does, so a bug report can say which one it was.
+- **Open for contributions.** A contributing guide, issue forms and a pull request template, and a test that what
+  an install holds is whole: the version is the same wherever it is said, every script a hook runs is there and loads,
+  the memory server is Geniffy's own, and nothing private is in what ships.
+
 ## 0.6.0
 
 - **Your own memory and a team's.** In a team on Geniffy, `geniffy login` asks where the sign-in saves, Personal or the
